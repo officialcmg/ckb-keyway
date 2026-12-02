@@ -1,5 +1,5 @@
 // Client for the managed KeyWay API's dashboard endpoints. Rules live in src/server/applications.ts.
-const API_URL = "https://keyway-api-production.up.railway.app";
+const API_URL = "https://api.ckbkeyway.dev";
 
 export type ApplicationOrigin = { origin: string; environment: "development" | "production" };
 export type DeveloperApplication = {

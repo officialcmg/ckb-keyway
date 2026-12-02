@@ -12,7 +12,7 @@ test("sends SDK requests to the managed KeyWay backend", async () => {
   });
 
   await api.bootstrap("session", { deviceIdHash: "00".repeat(32), keyCustody: "lit" });
-  assert.equal(requestedUrl, "https://keyway-api-production.up.railway.app/api/v1/keyway/bootstrap");
+  assert.equal(requestedUrl, "https://api.ckbkeyway.dev/api/v1/keyway/bootstrap");
 });
 
 test("keeps OTP public and protects session requests with the KeyWay token", async () => {

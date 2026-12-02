@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
-const api="https://keyway-api-production.up.railway.app/api/v1/keyway", origin="https://www.ckbkeyway.dev", appId="keyway_H3jyHCLd0tDqJ0qpEot8j3zB";
+const api="https://api.ckbkeyway.dev/api/v1/keyway", origin="https://www.ckbkeyway.dev", appId="keyway_H3jyHCLd0tDqJ0qpEot8j3zB";
 async function json(url, body, token, headers = {}) {
   let response;
   for (let attempt = 0; attempt < 4; attempt++) {

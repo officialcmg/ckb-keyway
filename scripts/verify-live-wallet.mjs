@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, readFile, appendFile } from "node:fs/promises";
 import { build } from "esbuild";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
-const api = "https://keyway-api-production.up.railway.app/api/v1/keyway";
+const api = "https://api.ckbkeyway.dev/api/v1/keyway";
 const origin = "https://www.ckbkeyway.dev";
 const browserMode = process.env.FIBER_MODE === "browser";
 const productionUi = process.env.PRODUCTION_UI === "1";
@@ -98,7 +98,8 @@ async function approved(page, mailbox, operation, argument, buttons, validate) {
       nextProgress = Date.now() + 30_000;
     }
     const code = page.locator('input[autocomplete="one-time-code"]');
-    if (await code.isVisible() && await code.isEnabled() && !(await code.inputValue())) {
+    // The box can close between two looks at it: a missing box is not waited for.
+    if (await code.isVisible() && await code.isEnabled({ timeout: 2000 }).catch(() => false) && !(await code.inputValue({ timeout: 2000 }).catch(() => "gone"))) {
       const digits = Number(await code.getAttribute("maxlength")) || 8;
       const value = await nextCode(mailbox, digits);
       if (verifyWrongCode && digits === 8) {

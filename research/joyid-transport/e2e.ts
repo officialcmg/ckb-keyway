@@ -35,7 +35,7 @@ const root = new URL("../../", import.meta.url).pathname;
 const DEV = process.env.KEYWAY_E2E_DEV === "1";
 const PORT = 3100;
 const APP = `http://localhost:${PORT}`;
-const API = "https://keyway-api-production.up.railway.app";
+const API = "https://api.ckbkeyway.dev";
 const JOYID = "https://testnet.joyid.dev";
 const client = new ccc.ClientPublicTestnet();
 const sha256 = (bytes: Uint8Array) => new Uint8Array(createHash("sha256").update(bytes).digest());
