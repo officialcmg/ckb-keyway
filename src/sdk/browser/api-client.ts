@@ -23,7 +23,7 @@ export type ClaimedNodeBackup = NodeBackupPayload & { generation: number };
 
 const KEYWAY_API_BASE_URL = process.env.KEYWAY_API_TARGET === "staging"
   ? "https://keyway-api-staging-staging.up.railway.app"
-  : "https://keyway-api-production.up.railway.app";
+  : "https://api.ckbkeyway.dev";
 const KEYWAY_API_PATH = "/api/v1/keyway";
 
 export class KeyWayApiClient {

@@ -17,7 +17,7 @@ React SDK documentation: [docs.ckbkeyway.dev](https://docs.ckbkeyway.dev)
 
 npm package: [@ckb-keyway/react](https://www.npmjs.com/package/@ckb-keyway/react)
 
-Standalone API: [keyway-api-production.up.railway.app](https://keyway-api-production.up.railway.app/healthz)
+Standalone API: [api.ckbkeyway.dev](https://api.ckbkeyway.dev/healthz)
 
 ## Working flow
 
