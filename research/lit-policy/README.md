@@ -274,11 +274,12 @@ Plainly, after the switch:
   any CID.
 - **`LIT_PROVISIONING_API_KEY` on the server.** If it could add Actions to group 1, the server could register an
   unrestricted Action and none of this would hold, so the key must only be able to create PKPs and add PKPs to
-  the group. **Checked 2026-11-18:** the key on the production API server is the Chipotle usage key
-  `keyway-provisioning`, matched by its hash in the account's key list. Chipotle lists it with
+  the group. **Checked 2026-12-02**, when both keys were replaced: the key on the production API server is the
+  Chipotle usage key `keyway-provisioning-2026-12`. Chipotle lists it with
   `can_create_pkps: true` and `can_add_pkp_to_groups: [1]`; it has no group it can manage Actions in
   (`can_manage_ipfs_ids_in_groups: []`), can't create or delete groups, can't remove PKPs from a group and
-  can't run Actions. The runtime key (`keyway-runtime`) can only run Actions in group 1. Check again whenever
+  can't run Actions. The runtime key (`keyway-runtime-2026-12`) can only run Actions in group 1. The two keys they
+  replaced (`keyway-provisioning`, `keyway-runtime`) were removed from the account the same day. Check again whenever
   either key is replaced: if the provisioning key could ever manage Actions, PKP provisioning has to move off
   the server. `tests/provisioning-key.test.ts` holds the server to the three calls the key is scoped for.
 - **Email.** Resend, the user's inbox, and KeyWay's DNS. Also, no `full_access` Resend key may be on the server,
@@ -304,7 +305,7 @@ You run these locally. The server holds no Lit account key: only the two scoped 
    `sending_access` key restricted to `auth.ckbkeyway.dev`: a `full_access` key could read sent emails, codes
    included, back from Resend.
 2. **Check the provisioning key.** In the Chipotle dashboard (or its `list_api_keys` call), confirm that the
-   key set as `LIT_PROVISIONING_API_KEY` on the server can't add actions to groups. Last checked 2026-11-18;
+   key set as `LIT_PROVISIONING_API_KEY` on the server can't add actions to groups. Last checked 2026-12-02;
    the result is recorded under "What stays trusted" above.
 3. **Register the policy Action.**
    1. In the Chipotle dashboard, open **Action Runner** and paste `lit-actions/sign-ckb-transaction.js` exactly.
