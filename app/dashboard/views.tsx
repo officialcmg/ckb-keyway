@@ -211,7 +211,7 @@ function DisabledBanner({ onEnable }: { onEnable: () => Promise<void> }) {
 
 function Quickstart({ app }: { app: DeveloperApplication }) {
   const name = JSON.stringify(app.name);
-  const source = `"use client";\n\nimport { KeyWayProvider } from "@ckb-keyway/react";\n\nexport function Providers({ children }) {\n  return (\n    <KeyWayProvider\n      appId="${app.appId}"\n      appName=${name}\n    >\n      {children}\n    </KeyWayProvider>\n  );\n}`;
+  const source = `"use client";\n\nimport { KeyWayProvider } from "@ckb-keyway/react";\n\nexport function Providers({ children }: { children: React.ReactNode }) {\n  return (\n    <KeyWayProvider\n      appId="${app.appId}"\n      appName=${name}\n    >\n      {children}\n    </KeyWayProvider>\n  );\n}`;
   return (
     <section className="card dash-card">
       <div className="dash-card__titles"><h2>Quickstart</h2><p>Install the SDK and wrap your app. This app&apos;s ID is already filled in.</p></div>

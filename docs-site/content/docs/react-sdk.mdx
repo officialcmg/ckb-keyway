@@ -27,6 +27,7 @@ icon: Code
 | `approveFiberPayment` | none | Your own confirmation for Fiber payments, which have no built-in dialog. Receives `FiberPaymentPreview`. |
 | `approveCkbTransaction` | built-in dialog | Your own approval for signer transactions. Receives the decoded `TransactionPreview`. |
 | `approveCkbMessage` | built-in dialog | Your own approval for message signing. Receives `MessagePreview`. |
+| `approveDailyLimit` | built-in dialog | Your own dialog for the daily limit an account sets before its first send ([daily limits](/ccc-signer)). |
 | `approveRecovery` | built-in dialog | Your own approval for turning account recovery on. Receives `RecoveryPreview`. |
 | `approveBackupChange` | built-in dialog | Your own approval for adding or removing a recovery backup. Receives `BackupChangePreview`. |
 | `onError` | none | Account recovery, Fiber startup and device lease errors. |
