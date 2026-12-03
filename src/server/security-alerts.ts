@@ -59,19 +59,27 @@ export async function recordSigningEvent(userId: string, connection?: DatabaseSq
 
 /**
  * Sends an alert at most once per `windowMinutes` for one kind and subject, however many callers reach it at once.
- * Waits only for the database; the alert itself goes out in the background.
+ * Waits only for the database; the alert itself goes out in the background, and one that could be delivered
+ * nowhere frees its window again.
  */
 export async function sendSecurityAlertOnce(kind: string, subject: string, windowMinutes: number, details: Record<string, string | number>): Promise<void> {
   const sql = await database();
   const key = alertKey(kind, subject);
-  const rows = await sql`
+  // The claim's time is carried as text: a JavaScript date drops the microseconds Postgres keeps.
+  const rows = await sql<Array<{ sent_at: string }>>`
     insert into keyway_security_alert_marks (key, sent_at) values (${key}, now())
     on conflict (key) do update set sent_at = now()
     where keyway_security_alert_marks.sent_at < now() - ${`${windowMinutes} minutes`}::interval
-    returning 1
+    returning sent_at::text as sent_at
   `;
   if (!rows[0]) return;
-  void sendSecurityAlert(kind, details);
+  const claimed = rows[0].sent_at;
+  // An alert that reached nobody gives its claim back (this one only), so the next caller raises it again instead
+  // of the window passing in silence: a low-credit warning that failed once must not wait six hours.
+  void sendSecurityAlert(kind, details).then(async (delivered) => {
+    if (delivered) return;
+    await sql`delete from keyway_security_alert_marks where key = ${key} and sent_at::text = ${claimed}`;
+  }).catch(() => console.error("[keyway-security] couldn't release an undelivered alert"));
   await sql`delete from keyway_security_alert_marks where key in (
     select key from keyway_security_alert_marks where sent_at < now() - interval '1 day' limit 100
   )`;
