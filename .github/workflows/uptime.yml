@@ -21,7 +21,7 @@ jobs:
           for path in readyz managed-readyz; do
             code=000
             for attempt in 1 2 3; do
-              code=$(curl -s -o /dev/null -w "%{http_code}" -m 20 "https://keyway-api-production.up.railway.app/$path" || true)
+              code=$(curl -s -o /dev/null -w "%{http_code}" -m 20 "https://api.ckbkeyway.dev/$path" || true)
               [ "$code" = "200" ] && break
               sleep 20
             done

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Resend } from "resend";
 import { database, type DatabaseSql } from "./database.ts";
 
 const SIGNING_WINDOW_MINUTES = 5;
@@ -76,11 +77,46 @@ export async function sendSecurityAlertOnce(kind: string, subject: string, windo
   )`;
 }
 
-/** Logs an alert and sends it to the configured webhook, retrying a failed delivery. Resolves whether it was delivered. */
+/**
+ * Logs an alert and sends it to the operator: to the webhook in `KEYWAY_SECURITY_ALERT_WEBHOOK_URL`, by email to
+ * `KEYWAY_SECURITY_ALERT_EMAIL`, or both, retrying a failed delivery. Resolves whether it reached at least one of
+ * them; with neither configured the log line is all there is, and that counts as delivered.
+ */
 export async function sendSecurityAlert(kind: string, details: Record<string, string | number>): Promise<boolean> {
   console.warn("[keyway-security]", JSON.stringify({ kind, ...details }));
   const webhook = process.env.KEYWAY_SECURITY_ALERT_WEBHOOK_URL;
-  if (!webhook) return true;
+  const email = process.env.KEYWAY_SECURITY_ALERT_EMAIL;
+  if (!webhook && !email) return true;
+  const results = await Promise.all([
+    ...(webhook ? [deliverToWebhook(webhook, kind, details)] : []),
+    ...(email ? [deliverByEmail(email, kind, details)] : []),
+  ]);
+  return results.some(Boolean);
+}
+
+/** An alert carries a kind and counts, never an account's details, so it can go out as plain text. */
+async function deliverByEmail(to: string, kind: string, details: Record<string, string | number>): Promise<boolean> {
+  const key = process.env.RESEND_API_KEY;
+  const from = process.env.KEYWAY_AUTH_EMAIL_FROM;
+  if (!key || !from) {
+    console.error("[keyway-security] alert delivery failed", "email delivery is not configured");
+    return false;
+  }
+  const text = [`KeyWay alert: ${kind}`, "", ...Object.entries(details).map(([name, value]) => `${name}: ${value}`), "", `Raised at ${new Date().toISOString()}`].join("\n");
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const { error } = await new Resend(key).emails.send({ from, to, subject: `KeyWay alert: ${kind}`, text });
+      if (error) throw new Error("the email provider refused the alert");
+      return true;
+    } catch (error) {
+      console.error("[keyway-security] alert delivery failed", { attempt, cause: error instanceof Error ? error.message.slice(0, 120) : "unknown error" });
+      if (attempt >= ALERT_ATTEMPTS) return false;
+      await new Promise((resolve) => setTimeout(resolve, alertRetry.delayMs * 2 ** (attempt - 1)));
+    }
+  }
+}
+
+async function deliverToWebhook(webhook: string, kind: string, details: Record<string, string | number>): Promise<boolean> {
   let url: URL;
   try {
     url = new URL(webhook);
