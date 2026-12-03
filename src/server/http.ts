@@ -630,7 +630,10 @@ const SECURITY_HEADERS = {
   "X-Frame-Options": "DENY",
 } as const;
 
-const PROVIDER_ERROR = /lit_node::|Actions failed|Lit Action failed|Lit returned|Lit has not granted|Lit could not|Chipotle|Resend|ECONN|fetch failed/i;
+const LIT_OR_NETWORK_ERROR = /lit_node::|Actions failed|Lit Action failed|Lit returned|Lit has not granted|Lit could not|Chipotle|ECONN|fetch failed/i;
+/** The email provider by its name, as a word: KeyWay's own "wait before resending" is not a provider failure. */
+const EMAIL_PROVIDER_ERROR = /\bResend\b/;
+const PROVIDER_ERROR = { test: (message: string) => LIT_OR_NETWORK_ERROR.test(message) || EMAIL_PROVIDER_ERROR.test(message) };
 
 /**
  * Error text that is safe to show in a browser: provider internals (Lit stack traces, upstream responses)

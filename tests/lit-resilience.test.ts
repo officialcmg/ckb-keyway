@@ -83,6 +83,11 @@ test("gives up once the retry budget is spent", async () => {
 test("shows browsers a plain sentence instead of provider internals", () => {
   assert.equal(publicErrorMessage(notGranted), "The Lit signature service is temporarily unavailable. Try again in a moment.");
   assert.equal(publicErrorMessage("Bad\u001b[38;5;245m input\nhere"), "Bad input here");
+  // KeyWay's own "wait before resending" is not a provider failure: the user is told to wait, in those words.
+  const cooldown = "Too many login codes requested. Wait 60 seconds before resending";
+  assert.equal(publicErrorMessage(cooldown), cooldown);
+  // The email provider named in an upstream error still is.
+  assert.equal(publicErrorMessage("Resend returned HTTP 500"), "The Lit signature service is temporarily unavailable. Try again in a moment.");
   assert.equal(publicErrorMessage("x".repeat(500)).length, 240);
   assert.equal(publicErrorMessage("Too many login codes requested. Try again later"), "Too many login codes requested. Try again later");
 });

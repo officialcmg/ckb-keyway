@@ -16,7 +16,7 @@ import { handleKeyWayRequest } from "../src/server/http.ts";
 import { MAX_DAILY_RECORDS, RetryableError, runIdempotentMutation } from "../src/server/idempotency.ts";
 import { prepareBackupForDevice, saveNodeBackup } from "../src/server/node-backup.ts";
 import { settleRecoveryChange } from "../src/server/recovery.ts";
-import { alertRetry, recordSigningEvent } from "../src/server/security-alerts.ts";
+import { ALERT_ATTEMPTS, alertRetry, recordSigningEvent, securityAlertSentWithin, sendSecurityAlertOnce } from "../src/server/security-alerts.ts";
 import { readWallet, saveWallet, type ReadyWallet } from "../src/server/user-wallet.ts";
 import { anchoredRecovery } from "./recovery-fixture.ts";
 
@@ -330,6 +330,53 @@ test("L3: the unusual-signing alert survives concurrent signings and failed deli
     await recordSigningEvent(crypto.randomUUID());
     assert.ok(await eventually(() => delivered === 1), "the next signing raises it again");
   });
+});
+
+test("an alert that could be delivered nowhere is raised again by the next check, not held back for its whole window", { skip }, async (t) => {
+  await setup();
+  process.env.KEYWAY_SECURITY_ALERT_WEBHOOK_URL = "https://alerts.example/hook";
+  const warn = console.warn;
+  const error = console.error;
+  console.warn = (...args: unknown[]) => { if (args[0] !== "[keyway-security]") warn(...args); };
+  console.error = (...args: unknown[]) => { if (typeof args[0] !== "string" || !args[0].startsWith("[keyway-security]")) error(...args); };
+  const retryDelay = alertRetry.delayMs;
+  alertRetry.delayMs = 5;
+  let up = false;
+  let attempts = 0;
+  let delivered = 0;
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    if (!up) return new Response("unavailable", { status: 503 });
+    delivered += 1;
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  t.after(() => {
+    alertRetry.delayMs = retryDelay;
+    console.warn = warn;
+    console.error = error;
+    globalThis.fetch = realFetch;
+    delete process.env.KEYWAY_SECURITY_ALERT_WEBHOOK_URL;
+  });
+  const until = async (check: () => boolean | Promise<boolean>, ms = 8_000) => {
+    const deadline = Date.now() + ms;
+    while (!(await check()) && Date.now() < deadline) await delay(25);
+    return check();
+  };
+  // The low-credit warning has a six-hour window. Its delivery is down when the check first raises it.
+  const subject = `lit-account-${crypto.randomUUID()}`;
+  await sendSecurityAlertOnce("lit_credit_low", subject, 360, { creditCents: 150, thresholdCents: 200 });
+  assert.equal(await until(() => attempts >= ALERT_ATTEMPTS), true, "every delivery attempt was made");
+  assert.equal(delivered, 0);
+  assert.equal(await until(async () => !(await securityAlertSentWithin("lit_credit_low", subject, 360))), true, "an undelivered alert gives its claim back");
+  // Delivery is back at the next check, fifteen minutes later, not six hours: the warning goes out.
+  up = true;
+  await sendSecurityAlertOnce("lit_credit_low", subject, 360, { creditCents: 140, thresholdCents: 200 });
+  assert.equal(await until(() => delivered === 1), true, "the next check delivers it");
+  // A delivered alert still holds its window: the check after that sends nothing.
+  await sendSecurityAlertOnce("lit_credit_low", subject, 360, { creditCents: 130, thresholdCents: 200 });
+  await delay(150);
+  assert.equal(delivered, 1);
+  assert.equal(await securityAlertSentWithin("lit_credit_low", subject, 360), true);
 });
 
 test("L5: first-time wallet setup holds no wallet lock while Lit works", { skip }, async (t) => {

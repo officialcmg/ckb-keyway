@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Resend } from "resend";
 import { database, type DatabaseSql } from "./database.ts";
 
 const SIGNING_WINDOW_MINUTES = 5;
@@ -58,29 +59,72 @@ export async function recordSigningEvent(userId: string, connection?: DatabaseSq
 
 /**
  * Sends an alert at most once per `windowMinutes` for one kind and subject, however many callers reach it at once.
- * Waits only for the database; the alert itself goes out in the background.
+ * Waits only for the database; the alert itself goes out in the background, and one that could be delivered
+ * nowhere frees its window again.
  */
 export async function sendSecurityAlertOnce(kind: string, subject: string, windowMinutes: number, details: Record<string, string | number>): Promise<void> {
   const sql = await database();
   const key = alertKey(kind, subject);
-  const rows = await sql`
+  // The claim's time is carried as text: a JavaScript date drops the microseconds Postgres keeps.
+  const rows = await sql<Array<{ sent_at: string }>>`
     insert into keyway_security_alert_marks (key, sent_at) values (${key}, now())
     on conflict (key) do update set sent_at = now()
     where keyway_security_alert_marks.sent_at < now() - ${`${windowMinutes} minutes`}::interval
-    returning 1
+    returning sent_at::text as sent_at
   `;
   if (!rows[0]) return;
-  void sendSecurityAlert(kind, details);
+  const claimed = rows[0].sent_at;
+  // An alert that reached nobody gives its claim back (this one only), so the next caller raises it again instead
+  // of the window passing in silence: a low-credit warning that failed once must not wait six hours.
+  void sendSecurityAlert(kind, details).then(async (delivered) => {
+    if (delivered) return;
+    await sql`delete from keyway_security_alert_marks where key = ${key} and sent_at::text = ${claimed}`;
+  }).catch(() => console.error("[keyway-security] couldn't release an undelivered alert"));
   await sql`delete from keyway_security_alert_marks where key in (
     select key from keyway_security_alert_marks where sent_at < now() - interval '1 day' limit 100
   )`;
 }
 
-/** Logs an alert and sends it to the configured webhook, retrying a failed delivery. Resolves whether it was delivered. */
+/**
+ * Logs an alert and sends it to the operator: to the webhook in `KEYWAY_SECURITY_ALERT_WEBHOOK_URL`, by email to
+ * `KEYWAY_SECURITY_ALERT_EMAIL`, or both, retrying a failed delivery. Resolves whether it reached at least one of
+ * them; with neither configured the log line is all there is, and that counts as delivered.
+ */
 export async function sendSecurityAlert(kind: string, details: Record<string, string | number>): Promise<boolean> {
   console.warn("[keyway-security]", JSON.stringify({ kind, ...details }));
   const webhook = process.env.KEYWAY_SECURITY_ALERT_WEBHOOK_URL;
-  if (!webhook) return true;
+  const email = process.env.KEYWAY_SECURITY_ALERT_EMAIL;
+  if (!webhook && !email) return true;
+  const results = await Promise.all([
+    ...(webhook ? [deliverToWebhook(webhook, kind, details)] : []),
+    ...(email ? [deliverByEmail(email, kind, details)] : []),
+  ]);
+  return results.some(Boolean);
+}
+
+/** An alert carries a kind and counts, never an account's details, so it can go out as plain text. */
+async function deliverByEmail(to: string, kind: string, details: Record<string, string | number>): Promise<boolean> {
+  const key = process.env.RESEND_API_KEY;
+  const from = process.env.KEYWAY_AUTH_EMAIL_FROM;
+  if (!key || !from) {
+    console.error("[keyway-security] alert delivery failed", "email delivery is not configured");
+    return false;
+  }
+  const text = [`KeyWay alert: ${kind}`, "", ...Object.entries(details).map(([name, value]) => `${name}: ${value}`), "", `Raised at ${new Date().toISOString()}`].join("\n");
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const { error } = await new Resend(key).emails.send({ from, to, subject: `KeyWay alert: ${kind}`, text });
+      if (error) throw new Error("the email provider refused the alert");
+      return true;
+    } catch (error) {
+      console.error("[keyway-security] alert delivery failed", { attempt, cause: error instanceof Error ? error.message.slice(0, 120) : "unknown error" });
+      if (attempt >= ALERT_ATTEMPTS) return false;
+      await new Promise((resolve) => setTimeout(resolve, alertRetry.delayMs * 2 ** (attempt - 1)));
+    }
+  }
+}
+
+async function deliverToWebhook(webhook: string, kind: string, details: Record<string, string | number>): Promise<boolean> {
   let url: URL;
   try {
     url = new URL(webhook);
