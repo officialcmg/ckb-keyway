@@ -4,6 +4,20 @@ description: "Add CKB KeyWay to a React or Next.js application."
 icon: Rocket
 ---
 
+## Before you start
+
+You need Node.js 20 or newer and a React 18.2+ application. The steps below use Next.js with the App Router; a [Vite section](#vite) follows. To start from nothing:
+
+```bash tab="Next.js"
+npx create-next-app@latest my-app --typescript --app
+```
+
+```bash tab="Vite"
+npm create vite@latest my-app -- --template react-ts
+```
+
+Everything here runs on CKB testnet.
+
 ## 1. Install the SDK
 
 ```bash tab="npm"
@@ -20,7 +34,9 @@ yarn add @ckb-keyway/react
 
 ## 2. Register your application
 
-Open the [KeyWay developer console](https://ckbkeyway.dev/dashboard), create an application, and add every exact browser origin that will use it. Add local development origins separately from production origins, then copy the public app ID.
+Open the [KeyWay developer console](https://ckbkeyway.dev/dashboard) and sign in with your email address; it sends you a six-digit code. Create an application and add every exact browser origin that will use it, then copy the public app ID.
+
+An origin is the scheme, host and port with no path: `http://localhost:3000` for a local Next.js app, `http://localhost:5173` for Vite, `https://app.example.com` in production. Add each one separately. The console's **Production** or **Development** choice is a label for your own reference; both work the same. A page on an origin you haven't added shows "Failed to fetch" when it tries to sign in.
 
 ## 3. Add the provider
 
@@ -41,16 +57,25 @@ export function Providers({ children }: { children: React.ReactNode }) {
 ```
 
 ```tsx title="app/layout.tsx"
+import { Suspense } from "react";
 import { Providers } from "./providers";
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body><Providers>{children}</Providers></body>
+      <body>
+        <Suspense fallback={null}>
+          <Providers>{children}</Providers>
+        </Suspense>
+      </body>
     </html>
   );
 }
 ```
+
+<Callout type="warn" title="Keep the Suspense boundary in new Next.js projects">
+  `create-next-app` now turns on `cacheComponents` in `next.config.ts`. The provider creates a random ID in the browser, and without a `Suspense` boundary around it `next build` stops with "Next.js encountered the unstable value `crypto.randomUUID()` in a Client Component".
+</Callout>
 
 ## 4. Add login and wallet state
 
@@ -71,6 +96,8 @@ export function Wallet() {
       <KeyWayLoginButton />
       {authenticated && account.status === "loading" ? <p>Loading wallet...</p> : null}
       {account.address ? <p>CKB address: {account.address}</p> : null}
+      {account.balance !== undefined ? <p>Balance: {(account.balance / 100_000_000n).toString()} CKB</p> : null}
+      {fiber.status === "running" ? <p>Fiber node running</p> : null}
       {account.status === "ready" && fiber.status !== "running" ? (
         <button disabled={fiber.status === "starting"} onClick={() => void fiber.start().catch(() => undefined)}>
           {fiber.status === "starting" ? "Starting Fiber..." : "Start Fiber"}
@@ -82,6 +109,18 @@ export function Wallet() {
 }
 ```
 
+Render it on a page:
+
+```tsx title="app/page.tsx"
+import { Wallet } from "./wallet";
+
+export default function Home() {
+  return <main><Wallet /></main>;
+}
+```
+
+The balance line uses a `bigint` literal, which TypeScript accepts only when `"target"` in `tsconfig.json` is `ES2020` or later. `create-next-app` sets `ES2017`: change it, or the build reports "BigInt literals are not available when targeting lower than ES2020". The payment examples in these docs need the same.
+
 Login recovers the CKB account without starting Fiber. Calling `start()` from `useFiber()` starts the user's Fiber node, or connects to it when it's hosted; it does not fund a channel. Set `autoStartFiber` to start Fiber as soon as the user signs in, or use `KeyWayFiberButton`. The hosted node, the default, needs no cross-origin isolation headers.
 
 <Info>
@@ -91,6 +130,39 @@ Login recovers the CKB account without starting Fiber. Calling `start()` from `u
 ## 5. Open the application
 
 Select **Log in**, enter an email address, and submit the six-digit code. The same email recovers the same CKB account.
+
+A new account holds no CKB. Before opening a channel, send testnet CKB to the address shown from the [Nervos testnet faucet](https://faucet.nervos.org).
+
+## Vite [#vite]
+
+The provider and the wallet component are the same; only the files differ. Put `Providers` and `Wallet` in `src/`, without the `"use client"` lines, and wrap the app in `src/main.tsx`:
+
+```tsx title="src/main.tsx"
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { Providers } from "./providers";
+import { Wallet } from "./wallet";
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <Providers>
+      <Wallet />
+    </Providers>
+  </StrictMode>,
+);
+```
+
+Vite's development server also needs one alias, or the page stays blank with "Failed to resolve import `@nervosnetwork/fiber-js`" in the terminal:
+
+```ts title="vite.config.ts"
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: { alias: { "@nervosnetwork/fiber-js": "keyway-fiber-runtime" } },
+});
+```
 
 ## Optional browser node
 
