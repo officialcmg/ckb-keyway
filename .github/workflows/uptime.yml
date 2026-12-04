@@ -48,6 +48,10 @@ jobs:
 
   backup-age:
     runs-on: ubuntu-latest
+    # The same group as the Backup workflow, so a backup can't finish between this job's reading and its issue.
+    concurrency:
+      group: backup
+      cancel-in-progress: false
     permissions:
       actions: read
       issues: write
@@ -57,10 +61,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAX_HOURS: "36"
         run: |
-          newest=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow backup.yml --status success --limit 1 --json createdAt -q '.[0].createdAt')
-          started=0
-          [ -z "$newest" ] || started=$(date -u -d "$newest" +%s)
-          hours=$(( ($(date -u +%s) - started) / 3600 ))
+          # updatedAt is when the run finished.
+          newest=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow backup.yml --status success --limit 1 --json updatedAt -q '.[0].updatedAt')
+          finished=0
+          [ -z "$newest" ] || finished=$(date -u -d "$newest" +%s)
+          hours=$(( ($(date -u +%s) - finished) / 3600 ))
           if [ "$hours" -lt "$MAX_HOURS" ]; then
             echo "Newest backup: $newest"
             exit 0
