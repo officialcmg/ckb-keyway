@@ -126,7 +126,7 @@ const estimate = await fiber.estimatePayment({ invoice: fiberInvoice, max_fee_am
 if (estimate.routable) await fiber.payInvoice(fiberInvoice, { max_fee_amount: "0x5f5e100" });
 ```
 
-`openChannel()` defaults to 1,000 CKB, accepts `peer`, and opens a token channel (for example RUSD) with `udtTypeScript` and `fundingAmount`. Channel funding counts toward the email-confirmation total like any other transfer, and past the daily amount it needs the emailed code. `estimatePayment()` performs Fiber's dry run and returns `{ routable, fee }` or a typed, retryable `KeyWayError`. `fiber.channels` lists each channel's `canSend`, `canReceive`, `capacity` and `asset`. `closeChannel()` closes after the user approves.
+`openChannel()` defaults to 1,000 CKB, accepts `peer`, and opens a token channel (for example RUSD, in preview) with `udtTypeScript` and `fundingAmount`. Channel funding counts toward the email-confirmation total like any other transfer, and past the daily amount it needs the emailed code. `estimatePayment()` performs Fiber's dry run and returns `{ routable, fee }` or a typed, retryable `KeyWayError`. `fiber.channels` lists each channel's `canSend`, `canReceive`, `capacity` and `asset`. `closeChannel()` closes after the user approves.
 
 A hosted node runs on KeyWay's servers, which hold its key, in an isolated persistent native Fiber process and data directory for each user, subject to host capacity limits. Select `<KeyWayProvider fiberNode="browser">` to run the node in the page; the demo retains it at `/app?mode=browser`. Switching modes does not migrate channels: hosted and browser nodes have separate identities and state. Existing dedicated-node assignments are preserved.
 
@@ -193,7 +193,7 @@ The production deployment also sends `Cross-Origin-Opener-Policy: same-origin` a
 
 ## Current limitations
 
-- Testnet only (Fiber currency `Fibt`). CKB and tokens (xUDT, including RUSD) are supported; swaps, merchant checkout, and mainnet are out of scope.
+- Testnet only (Fiber currency `Fibt`). CKB channels have been run end to end in both node modes. Token channels (xUDT, including RUSD) are in preview: they have not been run end to end, and a node in the browser does not reclaim tokens after a force close yet. Swaps, merchant checkout, and mainnet are out of scope.
 - Cross-device Fiber state migration currently requires explicit logout. A crash, lost device, force-closed tab, or interrupted browser cannot create a fresh checkpoint, so background snapshots still need an upstream-safe database flush boundary.
 - Channel balances and channel shutdown are available through `useFiber()`. The reference wallet renders both sides of each channel and can close one after an explicit confirmation; a cooperative close settles the latest balance back on CKB.
 - The backend is trusted to authorize Lit operations, including Lit releasing a browser node's Fiber key to the signed-in user. It never sees that key: Lit creates it and seals it to a one-time browser key, and the backend only relays ciphertext. It holds hosted nodes' keys.

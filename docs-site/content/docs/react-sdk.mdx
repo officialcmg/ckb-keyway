@@ -85,7 +85,7 @@ const {
 | `node` | The user's Fiber node with Fiber's own method names, once `status` is `running`. See [Fiber node](/fiber-node). |
 | `channels` | The user's open channels with `canSend`, `canReceive`, `capacity` and `asset`, refreshed every ten seconds while running. |
 | `refreshChannels()` | Reads channels now and updates `channels`. |
-| `openChannel(options?, onProgress?)` | Opens a CKB or token channel after the user approves it, waits until it's ready, and refreshes. Options: `fundingAmount`, `udtTypeScript`, `peer`, `public`, `fundingFeeRate`, `commitmentFeeRate`. |
+| `openChannel(options?, onProgress?)` | Opens a CKB channel (or a token channel, in preview) after the user approves it, waits until it's ready, and refreshes. Options: `fundingAmount`, `udtTypeScript`, `peer`, `public`, `fundingFeeRate`, `commitmentFeeRate`. |
 | `closeChannel(id, options?)` | Closes a channel after the user approves it. Options: `force`, `feeRate`. On-chain settlement follows. |
 | `createInvoice(params)` | Creates an invoice. `currency` defaults to `Fibt` and `expiry` to 24 hours. |
 | `getInvoice(params)` / `parseInvoice(params)` | Reads an invoice's status, or decodes one. |
