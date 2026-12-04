@@ -433,10 +433,19 @@ async function ensureNode(userId, options) {
     // A refusal says whether the user had a node already: only one who has none may be sent elsewhere for one.
     // Unknown counts as having one.
     if (error instanceof RoomError && error.fresh === undefined) {
-      error.fresh = !(await fileExists(managedDataDir(userId)).catch(() => true));
+      error.fresh = !(await hasNodeData(userId).catch(() => true));
     }
     throw error;
   }
+}
+
+/**
+ * Whether the user has a hosted node on this disk: its folder, or the folder a restore set aside and didn't
+ * finish swapping back (see restoreSnapshot), which still holds the node's keys and channels.
+ */
+async function hasNodeData(userId) {
+  const dataDir = managedDataDir(userId);
+  return await fileExists(dataDir) || await fileExists(`${dataDir}.previous`);
 }
 
 async function admitNode(userId, { provision = true } = {}) {
@@ -452,7 +461,7 @@ async function admitNode(userId, { provision = true } = {}) {
   const existing = current();
   if (existing) return existing;
   if (!provision && !(await fileExists(managedDataDir(userId)))) throw new Error("This account has no hosted Fiber node yet");
-  if (!(await fileExists(managedDataDir(userId)))) {
+  if (!(await hasNodeData(userId))) {
     // A user whose node runs in the browser is never given a hosted one as well (see declineUser).
     if (await isDeclined(userId)) throw new RoomError("This account's Fiber node runs in the browser");
     // Only a new node is refused for space: one that exists already has its database on the disk.
@@ -555,7 +564,7 @@ async function isDeclined(userId) {
  * their node has either finished, and is seen here, or runs after this and is refused.
  */
 export async function declineUser(userId) {
-  if (await fileExists(managedDataDir(userId))) return { declined: false };
+  if (await hasNodeData(userId)) return { declined: false };
   await mkdir(required("KEYWAY_MANAGED_DECLINED_DIR", "/fiber/declined"), { recursive: true });
   try {
     await writeFile(declinedPath(userId), JSON.stringify({ declinedAt: new Date().toISOString() }), { flag: "wx", mode: 0o600 });

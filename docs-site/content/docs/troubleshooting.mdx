@@ -40,7 +40,7 @@ With a browser node, another browser still holds the Fiber lease, or the previou
 
 ## `Hosted Fiber nodes are full right now` or `HOSTED_NODE_UNAVAILABLE`
 
-A user who has no hosted node asked for one, and KeyWay couldn't make it. Users who already have a hosted node are not affected. Try again later, or set `fiberNodeFallback="browser"` on the provider so that user gets a browser node instead. See [When no hosted node is available](/fiber-node#when-no-hosted-node-is-available).
+A user who has no hosted node asked for one, and KeyWay couldn't make it. A user who already has a hosted node never gets this error; if their node fails to start, that is an ordinary failure to retry. Try again later, or set `fiberNodeFallback="browser"` on the provider so that user gets a browser node instead. See [When no hosted node is available](/fiber-node#when-no-hosted-node-is-available).
 
 ## A payment has no route
 

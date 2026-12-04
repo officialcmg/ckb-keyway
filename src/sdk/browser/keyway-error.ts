@@ -35,12 +35,13 @@ export function toKeyWayError(value: unknown, fallback: KeyWayErrorCode = "UNKNO
 
   // A user with no hosted node asked for one and KeyWay couldn't make it. The user has no node to lose, so an app
   // can start a browser node for them instead (see `fiberNodeFallback` on the provider).
-  if ((value as { code?: unknown }).code === "HOSTED_NODE_UNAVAILABLE") {
+  const apiCode = (value as { code?: unknown } | null | undefined)?.code;
+  if (apiCode === "HOSTED_NODE_UNAVAILABLE") {
     return error("HOSTED_NODE_UNAVAILABLE", message, true, cause);
   }
   // This user's node runs in the browser; the provider starts it there. An app sees this only on a page that
   // can't run a browser node.
-  if ((value as { code?: unknown }).code === "NODE_RUNS_IN_BROWSER") {
+  if (apiCode === "NODE_RUNS_IN_BROWSER") {
     return error("NODE_RUNS_IN_BROWSER", message, false, cause);
   }
   if (normalized.includes("isn't available through keyway")) {

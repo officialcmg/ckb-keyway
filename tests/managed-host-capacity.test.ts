@@ -372,6 +372,14 @@ test("a user whose node runs in the browser is never given a hosted one, and a u
   assert.equal(await refusal(B), 507);
   assert.equal(await refusal(B), 507);
   assert.equal(await exists(join(root, "users", B)), false);
+  // F's node was set aside by a restore that didn't finish: its keys and channels are still on the disk, so F is
+  // not a user without a node. It can't be declined, and with the disk nearly full it is not told to go elsewhere.
+  await mkdir(join(root, "users", `${F}.previous`, "ckb"), { recursive: true });
+  assert.deepEqual(await module.withUserOperation(F, () => module.declineUser(F)), { declined: false });
+  process.env.KEYWAY_MANAGED_MIN_FREE_BYTES = String(Number.MAX_SAFE_INTEGER);
+  context.after(() => { delete process.env.KEYWAY_MANAGED_MIN_FREE_BYTES; });
+  assert.notEqual(await refusal(F), 507);
+  delete process.env.KEYWAY_MANAGED_MIN_FREE_BYTES;
   // A request that is creating C's node and a decline for C, sent together: whichever runs first decides, and
   // C never ends up both with a hosted node and declined.
   const [started, declined] = await Promise.all([request(C), module.withUserOperation(C, () => module.declineUser(C))]);

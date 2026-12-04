@@ -290,6 +290,8 @@ export function startsHostedNode(body: Record<string, unknown>): boolean {
  * requests that create nodes, so a node being made for the user on another device is never crossed.
  */
 export async function declineHostedNode(userId: string): Promise<boolean> {
+  // A user with a node of their own outside the shared host has a hosted node, though the host knows nothing of it.
+  if (managedNodeAssignments(false).has(userId)) return false;
   const hostUser = createHash("sha256").update(userId).digest("hex");
   const response = await fetch(new URL(`/users/${hostUser}/decline`, managedHostUrl()), {
     method: "POST",

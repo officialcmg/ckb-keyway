@@ -357,6 +357,16 @@ test("asking the host to keep a user off hosted nodes: its answer, an older host
 
   assert.equal(await declineHostedNode(fresh), true);
   assert.deepEqual(seen[0], { method: "POST", authorization: "Bearer test-host-token" });
+  // A user with a dedicated node outside the shared host has a hosted node: the host isn't even asked.
+  const nodesBefore = process.env.KEYWAY_MANAGED_FIBER_NODES;
+  process.env.KEYWAY_MANAGED_FIBER_NODES = JSON.stringify({ [fresh]: "https://dedicated.example/" });
+  const asked = seen.length;
+  try {
+    assert.equal(await declineHostedNode(fresh), false);
+    assert.equal(seen.length, asked);
+  } finally {
+    if (nodesBefore === undefined) delete process.env.KEYWAY_MANAGED_FIBER_NODES; else process.env.KEYWAY_MANAGED_FIBER_NODES = nodesBefore;
+  }
   assert.equal(await declineHostedNode(hosted), false);
   // A host from before it could do this can't keep the user off a hosted node, so the user isn't sent anywhere.
   await assert.rejects(declineHostedNode(olderHost), (error) => error instanceof HostedNodeUnavailableError);

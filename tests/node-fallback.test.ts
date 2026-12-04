@@ -42,6 +42,8 @@ test("the API's codes become KeyWayErrors an app can check", () => {
   assert.match(error.message, /Hosted Fiber nodes are full/);
   assert.deepEqual([toKeyWayError(inBrowser()).code, toKeyWayError(inBrowser()).retryable], ["NODE_RUNS_IN_BROWSER", false]);
   assert.equal(toKeyWayError(new KeyWayApiError("KeyWay request failed", 503)).code, "UNKNOWN");
+  // Anything can be thrown, including nothing at all.
+  for (const nothing of [null, undefined, "plain text", 7]) assert.equal(toKeyWayError(nothing).code, "UNKNOWN");
 });
 
 test("a start is what the app asked for while that works", async () => {

@@ -120,7 +120,9 @@ In browser mode, `listPayments` lists the payments sent from this device through
 
 ## When no hosted node is available
 
-A hosted node is made the first time a user starts Fiber, and it is theirs from then on. Hosted capacity is limited, so a user who has no node yet can be refused one. A user who already has a hosted node is not affected.
+A hosted node is made the first time a user starts Fiber, and it is theirs from then on. Hosted capacity is limited, so a user who has no node yet can be refused one.
+
+A user who already has a hosted node never gets this error and is never moved. Their node can still fail to start while the servers are busy; that is an ordinary failure to retry, not `HOSTED_NODE_UNAVAILABLE`.
 
 For the refused user, `useFiber().start()` rejects, and `useFiber().error` holds a `KeyWayError` with the code `HOSTED_NODE_UNAVAILABLE`. It is retryable: capacity can free up.
 
