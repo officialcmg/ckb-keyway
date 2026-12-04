@@ -1,0 +1,51 @@
+name: Backup
+
+# Copies the production database to private off-site storage once a day, and proves each copy restores
+# before it is kept. A failed run opens an issue, which notifies everyone watching the repository; the next
+# run that succeeds closes it.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Back up the database and check that it restores
+        id: backup
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_S3_ENDPOINT: ${{ secrets.BACKUP_S3_ENDPOINT }}
+          BACKUP_S3_BUCKET: keyway-backups
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_S3_SECRET_ACCESS_KEY }}
+        run: bash scripts/backup-database.sh
+      - name: Open or close the backup issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.backup.outcome }}
+        run: |
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label backup-failed --state open --json number -q '.[0].number')
+          if [ "$OUTCOME" != "success" ]; then
+            if [ -z "$open" ]; then
+              gh label create backup-failed --repo "$GITHUB_REPOSITORY" --color B60205 --force >/dev/null
+              gh issue create --repo "$GITHUB_REPOSITORY" --label backup-failed --title "Database backup failed" \
+                --body "The database backup did not finish at $(date -u +%FT%TZ). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            fi
+          elif [ -n "$open" ]; then
+            gh issue close "$open" --repo "$GITHUB_REPOSITORY" --comment "A backup finished at $(date -u +%FT%TZ)."
+          fi
