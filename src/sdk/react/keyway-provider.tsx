@@ -300,8 +300,11 @@ export function KeyWayProvider({
   const [limitRequest, setLimitRequest] = useState<{ offer: SendLimitOffer; resolve: (amount: bigint | null) => void }>();
   const askDailyLimit = (offer: SendLimitOffer) => new Promise<bigint | null>((resolve) => setLimitRequest({ offer, resolve }));
   const [connection, setConnection] = useState<KeyWayConnection>();
-  // The kind of node in use: with `fiberNodeFallback`, a user's node can run in the page though the app asked for hosted.
-  const nodeKind: FiberNodeKind = connection?.mode ?? fiberNode;
+  // The kind of node in use or being started: a user's node can run in the page though the app asked for hosted
+  // (see connectWithFallback). Known from before the node exists, so a redirect during a start in the page stops it.
+  const startingKindRef = useRef<FiberNodeKind | undefined>(undefined);
+  const [startingKind, setStartingKind] = useState<FiberNodeKind>();
+  const nodeKind: FiberNodeKind = connection?.mode ?? startingKind ?? fiberNode;
   const [wallet, setWallet] = useState<PublicWallet>();
   const [status, setStatus] = useState<KeyWayStatus>("idle");
   const [error, setError] = useState<Error>();
@@ -385,7 +388,12 @@ export function KeyWayProvider({
       }
 
       try {
-        const connectAs = (kind: FiberNodeKind) => (kind === "hosted" ? connectManagedKeyWay : connectKeyWay)({
+        const connectAs = (kind: FiberNodeKind) => {
+          if (run === runRef.current) {
+            startingKindRef.current = kind;
+            setStartingKind(kind);
+          }
+          return (kind === "hosted" ? connectManagedKeyWay : connectKeyWay)({
           authToken,
           apiClient: api,
           approveFiberChannelOpen: (preview) => {
@@ -427,10 +435,10 @@ export function KeyWayProvider({
             callbacksRef.current.onFiberStartup?.(event);
           },
         });
+        };
         const next = await connectWithFallback<KeyWayConnection>({
           requested: fiberNode,
           fallback: fiberNodeFallback,
-          assignedNodeKind: () => api.assignedNodeKind(authToken),
           useBrowserNode: () => api.useBrowserNode(authToken),
           connect: connectAs,
           isolated: () => typeof window !== "undefined" && window.crossOriginIsolated === true,
@@ -466,6 +474,11 @@ export function KeyWayProvider({
           callbacksRef.current.onError?.(nextError);
         }
         throw nextError;
+      } finally {
+        if (run === runRef.current) {
+          startingKindRef.current = undefined;
+          setStartingKind(undefined);
+        }
       }
     })();
     operationRef.current = operation.then(() => undefined, () => undefined);
@@ -814,7 +827,7 @@ export function KeyWayProvider({
   function leaveForJoyId() {
     const approvals = approvalsRef.current;
     return stopBrowserNodeForRedirect({
-      kind: nodeKind,
+      kind: connectionRef.current?.mode ?? startingKindRef.current ?? fiberNode,
       busy: fiberOperationsRef.current > 0 || [approvals.funding, approvals.channelClose, approvals.peer, approvals.channelSettings].some((approval) => approval.request),
       starting: operationRef.current,
       running: () => Boolean(connectionRef.current),

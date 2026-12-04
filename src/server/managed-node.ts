@@ -270,6 +270,40 @@ export class HostedNodeUnavailableError extends Error {
   }
 }
 
+/** This user's Fiber node runs in the browser, so they have no hosted node and are never given one. */
+export class NodeRunsInBrowserError extends Error {
+  readonly code = "NODE_RUNS_IN_BROWSER";
+  constructor() {
+    super("This account's Fiber node runs in the browser.");
+    this.name = "NodeRunsInBrowserError";
+  }
+}
+
+/** Whether a hosted-node request is one that can create the user's node: only connecting does (the host's rule). */
+export function startsHostedNode(body: Record<string, unknown>): boolean {
+  return body.operation === "status" || body.operation === "call" && body.method === "nodeInfo";
+}
+
+/**
+ * Has the host record that this user's node runs in the browser, so it never makes them a hosted one. False when
+ * the user has a hosted node already: they stay a hosted user. The host decides this in the same queue as the
+ * requests that create nodes, so a node being made for the user on another device is never crossed.
+ */
+export async function declineHostedNode(userId: string): Promise<boolean> {
+  const hostUser = createHash("sha256").update(userId).digest("hex");
+  const response = await fetch(new URL(`/users/${hostUser}/decline`, managedHostUrl()), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${requiredEnv("KEYWAY_MANAGED_FIBER_HOST_TOKEN")}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  // A host from before it could do this can't keep the user off a hosted node, so there is no falling back.
+  if (response.status === 404) throw new HostedNodeUnavailableError();
+  if (!response.ok) throw new Error(`Managed Fiber host is unavailable (${response.status})`);
+  const { declined } = await response.json() as { declined?: unknown };
+  if (typeof declined !== "boolean") throw new Error("Managed Fiber host gave no answer");
+  return declined;
+}
+
 /**
  * The host answers 507 only when a user with no node can't be given one. Nothing has reached a node then, so the
  * failure is named. Every other failure is passed on as it is: the payment flow reads those to tell a payment

@@ -46,3 +46,4 @@ export function sealKeyBackup(input: { userId: string; dataDir?: string; encrypt
 export function openKeyBackup(input: { userId: string; sealed: string; encryptionKey?: Buffer }): Record<string, Buffer>;
 export function listKeyBackups(input?: { dataRoot?: string; encryptionKey?: Buffer }): Promise<{ users: Array<{ userId: string; digest: string }>; unreadable: number }>;
 export function failureStatus(error: unknown): number;
+export function declineUser(userId: string): Promise<{ declined: boolean }>;

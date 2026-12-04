@@ -319,3 +319,47 @@ test("over HTTP, the host's 507 reaches the caller as the named error and its 50
   await assert.rejects(managedNodeRequest(busy, { operation: "status" }), (error) =>
     !(error instanceof HostedNodeUnavailableError) && error instanceof Error && /HTTP error: 503/.test(error.message));
 });
+
+test("only connecting can create a hosted node, so only that is refused for a user whose node runs in the browser", async () => {
+  const { startsHostedNode } = await import("../src/server/managed-node.ts");
+  assert.equal(startsHostedNode({ operation: "status" }), true);
+  assert.equal(startsHostedNode({ operation: "call", method: "nodeInfo" }), true);
+  for (const body of [{ operation: "call", method: "listChannels" }, { operation: "list-channels" }, { operation: "pay" }, { operation: "open-channel" }, { operation: "use-browser-node" }, {}]) {
+    assert.equal(startsHostedNode(body), false, JSON.stringify(body));
+  }
+});
+
+test("asking the host to keep a user off hosted nodes: its answer, an older host, and a host that fails", async (t) => {
+  const { createServer } = await import("node:http");
+  const { createHash } = await import("node:crypto");
+  const { declineHostedNode, HostedNodeUnavailableError } = await import("../src/server/managed-node.ts");
+  const hostUser = (userId: string) => createHash("sha256").update(userId).digest("hex");
+  const [fresh, hosted, olderHost, failing, garbled] = Array.from({ length: 5 }, () => crypto.randomUUID());
+  const seen: Array<{ method?: string; authorization?: string }> = [];
+  const server = createServer((request, response) => {
+    seen.push({ method: request.method, authorization: request.headers.authorization });
+    const answer = (status: number, body: unknown) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(body)); };
+    if (request.url === `/users/${hostUser(fresh)}/decline`) return answer(200, { declined: true });
+    if (request.url === `/users/${hostUser(hosted)}/decline`) return answer(200, { declined: false });
+    if (request.url === `/users/${hostUser(olderHost)}/decline`) return answer(404, { error: "Not found" });
+    if (request.url === `/users/${hostUser(garbled)}/decline`) return answer(200, {});
+    return answer(502, { error: "Managed node failed" });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const before = { url: process.env.KEYWAY_MANAGED_FIBER_HOST_URL, token: process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN };
+  process.env.KEYWAY_MANAGED_FIBER_HOST_URL = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
+  process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN = "test-host-token";
+  t.after(() => {
+    server.close();
+    if (before.url === undefined) delete process.env.KEYWAY_MANAGED_FIBER_HOST_URL; else process.env.KEYWAY_MANAGED_FIBER_HOST_URL = before.url;
+    if (before.token === undefined) delete process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN; else process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN = before.token;
+  });
+
+  assert.equal(await declineHostedNode(fresh), true);
+  assert.deepEqual(seen[0], { method: "POST", authorization: "Bearer test-host-token" });
+  assert.equal(await declineHostedNode(hosted), false);
+  // A host from before it could do this can't keep the user off a hosted node, so the user isn't sent anywhere.
+  await assert.rejects(declineHostedNode(olderHost), (error) => error instanceof HostedNodeUnavailableError);
+  await assert.rejects(declineHostedNode(failing), /unavailable \(502\)/);
+  await assert.rejects(declineHostedNode(garbled), /gave no answer/);
+});

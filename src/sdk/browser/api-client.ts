@@ -134,15 +134,14 @@ export class KeyWayApiClient {
       : undefined);
   }
 
-  /** "browser" for a user who was given a browser node because no hosted node could be made; otherwise null. */
-  async assignedNodeKind(authToken: string): Promise<"browser" | null> {
-    const { kind } = await this.managedNode<{ kind?: unknown }>(authToken, { operation: "node-kind" });
-    return kind === "browser" ? "browser" : null;
-  }
-
-  /** Records that this user's Fiber node runs in the browser from now on. */
-  async useBrowserNode(authToken: string): Promise<void> {
-    await this.managedNode(authToken, { operation: "use-browser-node" });
+  /**
+   * Sends this user, who has no hosted node, to a browser node from now on. Answers "hosted" instead when a
+   * hosted node was made for them meanwhile (on another device, say): then they stay a hosted user.
+   */
+  async useBrowserNode(authToken: string): Promise<"browser" | "hosted"> {
+    const { kind } = await this.managedNode<{ kind?: unknown }>(authToken, { operation: "use-browser-node" });
+    if (kind !== "browser" && kind !== "hosted") throw new Error("KeyWay request failed");
+    return kind;
   }
 
   /** KeyWay's watchtower for browser nodes: register a channel, send its newest revocation, or read the status. */
