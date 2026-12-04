@@ -6,7 +6,8 @@ address: 4 h 02 min after the force close with the node in the browser, 4 h 05 m
 **One defect found, in browser mode, since fixed on `main`:** the user's share arrived, but the 62 CKB fee reserve
 stayed at the node key, and would have stayed for good. It came back to the user's address once the page ran an SDK
 with a fix. See "Defect: the fee reserve never came back in browser mode". The fix that is on `main` now came with
-officialcmg/ckb-keyway#50 and is not the one this run used; it has not been run live after an honest force close.
+officialcmg/ckb-keyway#50 and is not the one this run used. It was run live after an honest force close on 2026-12-03:
+see "Run on the released code, 2026-12-03" at the end.
 
 CKB testnet, production KeyWay API, 2026-11-18. All times UTC. Block numbers, block times and epochs are from CKB RPC
 (`testnet.ckb.dev`), not an explorer; times marked "harness clock" are the test machine's clock when the SDK call
@@ -141,9 +142,10 @@ by that same close; the sweep keeps the reserve until then (`channel-closures.ts
 gate in `create-keyway.ts`). Until then the channel is listed as `closing`. So after an honest force close the
 reserve now comes back once the user's claim is 24 blocks deep and the node has reported the close, not on the first
 sweep after the claim. Its test for this case is "an honest force close keeps the fee reserve until the user's share
-is claimed and the claim is buried" (`tests/watchtower-settle.test.ts`), on a fake chain. **That fix has not been run
-live after an honest force close**: its live runs were penalties. When a hosted node's reserve is released is
-unchanged; the sweep's arithmetic and the check for an existing reserve, which hosted mode shares, did change there.
+is claimed and the claim is buried" (`tests/watchtower-settle.test.ts`), on a fake chain. **At the time of this run
+that fix had not been run live after an honest force close** (its live runs were penalties); it has been since, see
+"Run on the released code, 2026-12-03". When a hosted node's reserve is released is unchanged; the sweep's
+arithmetic and the check for an existing reserve, which hosted mode shares, did change there.
 
 A user who force closes a browser-mode channel on 0.2.14 should be in the same position until they run an SDK with
 a fix: the share paid, the 62 CKB reserve at their node key. On this channel the reserve came back on the first
@@ -200,8 +202,9 @@ in the same block, so the delay ended at the same block (23100893, 05:13:09).
 - A private channel, and any peer other than the one public testnet node.
 - The published package and the deployed website: the SDK was built locally. The last published package is 0.2.14,
   which has neither fix.
-- The fix that is on `main`, after an honest force close: tests on a fake chain only, not run live. Nor with more
-  than one channel, nor with the user's claim first, nor on mainnet.
+- The fix that is on `main`, after an honest force close: tests on a fake chain only, not run live at the time (run
+  live on 2026-12-03, see the last section). Nor with more than one channel, nor with the user's claim first, nor on
+  mainnet.
 
 ## Reading it from the chain
 
@@ -222,3 +225,242 @@ tests (632 passed, 0 failed, 111 skipped), the same counts as `main`, and `npm r
 Changed in the harness after the run, and not run live since: it waits for `CHANNEL_READY` exactly; a run stopped
 while waiting for its channel to become ready comes back to that channel instead of opening a second one; and the
 claim check looks for the channel in every watchtower database the page holds.
+
+## Run on the released code, 2026-12-03
+
+**Result: both modes finished, and in browser mode the 62 CKB fee reserve came back by itself**, 3 min 41 s after
+the claim of the user's share and 30 s after that claim was 24 blocks deep. This is the first live run of the fix
+from officialcmg/ckb-keyway#50 after an honest force close. No defect was found in the reserve's return. Two things
+did not go to plan and limit what the run shows: the test machine restarted once, so both pages were closed for
+about a minute shortly before the delay ended, and the first reading of `fiber.channels` after the force close still
+said `ready` (see "What did not go to plan").
+
+CKB testnet, production KeyWay API (the SDK's production target, `https://api.ckbkeyway.dev`), 2026-12-03 20:25 UTC
+to 2026-12-04 00:41 UTC. All times UTC. Block numbers, block times and epochs are from CKB RPC (`testnet.ckb.dev`),
+not an explorer; times marked "harness clock" are the test machine's clock. SDK: `main` at `cced360` (release 0.2.16,
+Fiber 0.10.1), built locally by the harness and served under the production origin, for every step. The API and the
+hosted node are production.
+
+Same procedure as "What was done" above, steps 1 to 5, with the harness as it is on `main`
+(`research/e2e/browser-settlement.mjs`, unchanged): two disposable accounts (emailed sign-in codes), one per mode,
+at the same time; 10,000 CKB each from the faucet; a public channel opened with 500 CKB, to which the public testnet
+node `02b6d4e3ab86a2ca2fad6fae0ecb2e1e559e0b911939872a90abdda6d20302be71` added 250 CKB; one payment of 1 CKB each
+way between the two accounts (each `Success`, fee 0.001 CKB); then
+`node.shutdownChannel({ channel_id, force: true })` with the "Force close" dialog approved. The reserve watch was
+`KEYWAY_RESERVE_MINUTES=120` in browser mode and 30 in hosted mode. In addition, about once a minute from the force
+close on, a snippet was evaluated in each page through the harness's `eval.js` (239 readings in browser mode and 248
+in hosted mode, never more than 72 s apart, 82 s across the restart below): it read `fiber.channels`, the node's
+own channel list (`node.listChannels({ include_closed: true })`) and, in browser mode, the closures the page has
+stored. Of the harness changes listed above as not run live since 2026-11-18, the exact wait for `CHANNEL_READY`
+ran here, and so did a resume, though of runs already past their force close, not of one still waiting for its
+channel.
+
+### Browser mode
+
+- User address `ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqghdyp99vglyztpqljphj6xdsfxryhzvaqtuwjpu`
+  (secp256k1 lock, args `0x17690252b11f2096107e41bcb466c126192e2674`)
+- Node `03c7128e7963856e988f7fa619ba2abbb585422c96646d7f0c2d531ecacb2b9520`
+- Channel `0xc0e16595fea318a7a621b8bd3a9b125d089a97b26bdaa21f0f5749524f8361ba`
+
+| Step | Transaction | Block | Time (UTC) |
+|---|---|---|---|
+| Funding, 750 CKB (500 user + 250 peer) | `0xfaec279d6cce9aeccdf95b1811e727bfab63c61f994890f47dc86cb0ad25e373` | 23269187 | 20:26:50 |
+| Fee reserve, 62 CKB to the node key (lock args `0x59c11bf012549d1ba69781ad21bffb160d72cfdd`) | `0x32647fbfe57a4c0c565c1cff004b28d27625bfe3c4a418433355bfe89a5d33ec` | 23269191 | 20:27:26 |
+| Payment sent, 1 CKB (payment hash `0xb8b5162f…a867`) and received, 1 CKB (`0xfa918a6a…0253`) | off chain | n/a | 20:30:00 (harness clock) |
+| Force close accepted by the node | n/a | n/a | 20:30:01 (harness clock) |
+| Commitment, 749.99999543 CKB | `0xb5b3937ae94eb21d5058f7ff4d40aac1aa3c789ba53eef2ee4b06dc67440bef5` | 23269209 | 20:30:13 |
+| The peer's side claims first: 250.001 CKB out of the commitment cell, 499.99899543 CKB left in a successor commitment cell for the user | `0xe69a2eeeb5a38a907f1f73a764c8834bcd71f3302758b32a424df98000e080d9` | 23271013 | 00:25:24 |
+| Claim of the user's share by the in-page watchtower: the successor cell and the 62 CKB fee reserve in, 561.99898905 CKB to the node key | `0x224d0d5142b4db10667899f6f37a807fa5f04e7932c345c420f46e137192a60e` | 23271023 | 00:26:17 |
+| Sweep by the SDK: **499.99889625 CKB to the user's address**, 62 CKB (the fee reserve) kept at the node key | `0x28d37db1909b97ffe7489f0030364ec6a5f77a11b2b68bda5e189ed847b7df09` | 23271029 | 00:26:54 |
+| Return of the fee reserve by the SDK: **61.999929 CKB to the user's address**, nothing left at the node key | `0xba4454a7e7ee8c7752185cc369c104643a656768d21fd936d9c3e31944a02bdc` | 23271053 | 00:29:58 |
+
+The commitment cell's lock args are 58 bytes (Channel V2) and the peer's claim spends it with `since`
+`0xa000010000000001`, a relative `since` of 1 epoch. The commitment is in epoch 14305 at block 557 of 1800, so the
+delay ended at epoch 14306, block 557 of 1800: block 23271009, 00:24:44.
+
+- **Commitment delay observed:** 3 h 55 min 11 s (1804 blocks) from the commitment's block to the first block with a
+  claim in it; the delay itself (1800 blocks) took 3 h 54 min 31 s.
+- **Force close to the user's address:** 3 h 56 min 53 s (force close accepted 20:30:01 harness clock, sweep in a
+  block at 00:26:54); 3 h 56 min 41 s from the commitment's block. The user's own claim and sweep took 2 min 10 s
+  from the end of the delay.
+- **The fee reserve's return:** in a block 3 min 41 s (30 blocks) after the block of the claim. The claim was 24
+  blocks deep from block 23271047 (00:29:28), which is how `isBuried` counts (tip minus the claim's block, at least
+  24). The page's watchtower pass runs once a minute; the pass at 00:28:48 (harness clock) came before that block
+  and said nothing, the pass at 00:29:48 logged "is finished on-chain (settled); nothing is left to claim", and the
+  return was in a block about 10 s later, 30 s after block 23271047. Far inside the 120 minutes this run allowed for it.
+- **What the node reported at that time:** `CLOSED` / `UNCOOPERATIVE_LOCAL|WAITING_ONCHAIN_SETTLEMENT`, with the
+  commitment as its `shutdown_transaction_hash`, at every reading from 20:32:03 to the last one at 00:31:01. It never
+  dropped `WAITING_ONCHAIN_SETTLEMENT`, as described for Fiber 0.10.1's browser node above. So the reserve was
+  released on the page's own verdict together with the node naming the same closing transaction, not on the node
+  calling the channel finished.
+- **Amounts:** before the close the node listed the channel with 399.999 CKB local and 150.001 CKB remote. On chain
+  each side received 100 CKB more than that: 250.001 CKB went to the peer and 499.999 CKB, less the commitment
+  transaction's fee, was left for the user. That the 100 CKB per side is an amount each side has in the channel cell
+  beyond its listed balance is inferred from these numbers; it was not looked up in Fiber. 499.99889625 CKB reached
+  the user's address with the sweep: 0.00010375 CKB less than 499.999, which is the commitment transaction's fee
+  (457 shannons), the claim's fee (638) and the sweep's fee (9280). The reserve's return cost another 7100 shannons.
+  At the end the node key held 0 CKB and the user's address 9999.99861607 CKB of the 10,000 from the faucet
+  (`get_cells_capacity` at block 23271137). The difference, 0.00138393 CKB, is the 0.001 CKB routing fee of the
+  payment sent plus 38393 shannons of transaction fees: the user's part of the funding transaction's fee (464), a
+  transaction that split a 174 CKB cell off at the user's address before the reserve was sent
+  (`0xea1a36fe…9b5c`, 894; what it is for was not looked into), the reserve transaction (19560), and the four
+  above.
+- **The peer's part:** claimed by the peer's side four blocks after the delay ended: 250.001 CKB went, together with
+  one of that lock's existing cells, to the secp256k1 lock with args `0x24ab9e804a1b7f3f303ff54af57e6a0112c72f2a`
+  (fee 785 shannons). The peer's 250 CKB in the funding transaction came from a cell of the same lock.
+
+**What `fiber.channels` showed for the channel** (the SDK's list, as the React hook holds it), next to the node's own
+state and the closure the page had stored. Harness clock; one reading about every minute, the number of readings in
+brackets.
+
+| Readings | Stage | `fiber.channels` | Node's own state | Stored closure |
+|---|---|---|---|---|
+| 20:30:01 (1) | one second after the node accepted the force close, 12 s before the commitment's block | `ready`, 401 CKB to send, 149 CKB to receive | `SHUTTING_DOWN` / `WAITING_COMMITMENT_CONFIRMATION` | none |
+| 20:31:02 (1) | commitment on chain (block at 20:30:13) | `closing`, 0 to send, 0 to receive | `SHUTTING_DOWN` / `WAITING_COMMITMENT_CONFIRMATION` | the commitment as closing transaction, seen at 20:30:25; no verdict |
+| 20:32:03 to 00:17:27 (224) | the delay | `closing`, 0 to send, 0 to receive | `CLOSED` / `UNCOOPERATIVE_LOCAL\|WAITING_ONCHAIN_SETTLEMENT` | same |
+| 00:18:49 (1) | the second the node was running again after the restart (below) | empty list | same | same |
+| 00:19:49 to 00:28:58 (10) | end of the delay, the peer's claim, the user's claim and the sweep; claim not yet 24 blocks deep | `closing`, 0 to send, 0 to receive | same | same |
+| 00:30:00 and 00:31:01 (2) | after the verdict and the reserve's return | not listed (the list leaves closed channels out) | same | verdict `settled`, resting on the claim `0x224d0d51…a60e`; the watchtower's record of the channel kept with it |
+
+So from the first reading after the commitment was on chain until nothing was left to claim, the channel was
+`closing` with nothing to send at all 235 readings, and it left the list only once the verdict stood. The two
+exceptions are the first row and the empty list at 00:18:49; both are taken up below. At the end the page's
+watchtower store held no record of the channel any more (`settlement-watchtower-final.json`: 0 rows), and the stored
+closure held the copy.
+
+Every console line of the page that mentions the watchtower for this channel, apart from the node's "stored …"
+hand-overs (harness clock):
+
+```
+20:27:24 [keyway] watchtower: channel 0xc0e1…61ba: open
+20:30:25 [keyway] watchtower: channel 0xc0e1…61ba: waiting for the commitment delay
+00:18:48 [keyway] watchtower: channel 0xc0e1…61ba: waiting for the commitment delay   (after the restart)
+00:25:48 [keyway] watchtower: channel 0xc0e1…61ba: claimed 0x224d0d51…a60e
+00:26:48 [keyway] watchtower: channel 0xc0e1…61ba: settled
+00:29:48 [keyway] watchtower: channel 0xc0e1…61ba is finished on-chain (settled); nothing is left to claim
+```
+
+There was no "could not be settled yet" line and no `[keyway]` warning; the page's only error lines are the node's
+"no path found" while the payment had no route yet. The SDK printed no line of its own about returning the
+reserve; that it did is read from the chain.
+
+### Hosted mode
+
+- User address `ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsq23h4ufhuhnzucqeu9kgxe9y6nqh3trszg0as3a2`
+  (secp256k1 lock, args `0x51bd789bf2f317300cf0b641b2526a60bc563809`)
+- Node `02c0e607899770b2ba1cf62c311217ee1c39c1bc95662971a9e10f424ec3820a7b`
+- Channel `0xc437dbee66ebef7964cc944c052a1a50e774383407e89a61ff06a6ea7ebe49fa`
+
+| Step | Transaction | Block | Time (UTC) |
+|---|---|---|---|
+| Funding, 750 CKB (500 user + 250 peer) | `0xeb000b111292e56550978868c59df737146b0411a709ac175d9c8bdb039ad38c` | 23269187 | 20:26:50 |
+| Fee reserve, 62 CKB to the hosted node's key (lock args `0x5e403b7991d860f1ed97316e12859106b90f3722`) | `0x8e27c867d896b4d406090e0508f318408174c73119e5d1a0856999685765209c` | 23269194 | 20:28:08 |
+| Payment sent, 1 CKB (payment hash `0xfa918a6a…0253`) and received, 1 CKB (`0xb8b5162f…a867`) | off chain | n/a | 20:28:48 and 20:30:01 (harness clock) |
+| Force close accepted by the node | n/a | n/a | 20:30:03 (harness clock) |
+| Commitment, 749.99999543 CKB | `0x4df3a2ec589baa77d9ca169a4232391a710adfdbc4d3721066a30d7e179c3b2a` | 23269209 | 20:30:13 |
+| The peer's side claims first: 250.001 CKB out of the commitment cell, 499.99899543 CKB left in a successor commitment cell for the user | `0x761d4f98a14a82c0d8dfed7d68ea29fab938a068a75a72dd984f7837e38c1910` | 23271013 | 00:25:24 |
+| Claim of the user's share: the successor cell and the 62 CKB fee reserve in, 561.99898905 CKB to the hosted node's key | `0xf4e8598b1899cccb784b7023b70793952a43731ecbb19e37cb5ca2536ccad1a1` | 23271028 | 00:26:53 |
+| First sweep: **499.99889625 CKB to the user's address**, 62 CKB (the fee reserve) kept at the hosted node's key | `0xbabadfa945cf133d07154c80be07817afb24123cf5288c0191fb333e22bbbb16` | 23271061 | 00:31:16 |
+| Second sweep: **61.999929 CKB to the user's address** (the fee reserve), nothing left at the hosted node's key | `0x29167eb616bb8ad5c8eab9f1a79457608448ac04c354a3e425587065b8b35257` | 23271131 | 00:40:56 |
+
+Same commitment format and delay as in browser mode, in the same block, so the delay ended at the same block
+(23271009, 00:24:44). Who sent the claim and the two sweeps is not read from anywhere: they spend cells of the hosted
+node's key, which in hosted mode is the hosted node's watchtower and the API's sweep; the server's logs were not read.
+
+- **Commitment delay observed:** 3 h 55 min 11 s (1804 blocks) to the first block with a claim in it, as in browser
+  mode.
+- **Force close to the user's address:** 4 h 01 min 13 s (force close accepted 20:30:03 harness clock, first sweep in
+  a block at 00:31:16); 4 h 01 min 03 s from the commitment's block. The first sweep came 4 min 23 s after the claim.
+- **The fee reserve came back separately this time:** 9 min 40 s after the share, 14 min 03 s after the claim. On
+  2026-11-18 one sweep carried the share and the reserve together. The node reported the channel as `Closed` /
+  `UNCOOPERATIVE_LOCAL|WAITING_ONCHAIN_SETTLEMENT` up to the reading at 00:31:03 and as `Closed` /
+  `UNCOOPERATIVE_LOCAL` from the reading at 00:32:07 (harness clock, one reading a minute); the first sweep is in a
+  block between those two readings. That the first sweep kept the reserve because the node still reported the
+  channel as waiting when the sweep was built, and that the second is the API's next sweep about ten minutes later,
+  is inferred from this timing; it was not checked on the server.
+- **Amounts:** 499.99889625 CKB and 61.999929 CKB reached the user's address, 561.99882525 CKB in all: 0.00017475 CKB
+  less than the 499.999 CKB share plus the 62 CKB reserve, which is the commitment transaction's fee (457 shannons),
+  the claim's fee (638) and the two sweeps' fees (9280 and 7100). After the second sweep the hosted node's key held
+  0 CKB and the user's address 9999.99861607 CKB of the 10,000 from the faucet (`get_cells_capacity` at block
+  23271137), the same figure as in browser mode.
+- **The peer's part:** as in browser mode, claimed first, in block 23271013, to the same lock `0x24ab9e80…2f2a`
+  (fee 785 shannons).
+- **`fiber.channels` in hosted mode** (not asked of this run, read with the same snippet): `ready` at the one
+  reading at 20:30:03, the second the node accepted the force close, and an empty list at all 247 readings from
+  20:31:04 to the end. The force-closed channel is not listed while the user's share is still to be claimed: the
+  hosted client asks the node for its channels without closed ones (`create-managed-keyway.ts`, `getChannels`), and
+  the node calls the channel `Closed` from the commitment on.
+- Not checked, as before: whether the hosted node's watchtower tried to claim the commitment cell itself before the
+  peer's claim was committed.
+
+### What did not go to plan
+
+- **The pages were not open for the whole delay.** The test machine restarted between 00:17:48 and 00:18:19 on
+  2026-12-04, under seven minutes before the delay ended. Both harness processes and both pages went with it. The
+  last readings before it are at 00:17:28 (browser) and 00:17:48 (hosted). The run folders, with each account's
+  browser profile and the browser node's databases, were still there, and both runs were started again from them at
+  00:18:39 with the harness's own resume: same account, same channel. Neither page signed in again: each profile
+  still held its session, and each account was ready two seconds after its page opened. The browser node was running
+  again at 00:18:49 and the hosted node in use again at 00:18:42. So each page was closed for about a minute, and
+  the browser-mode claim, sweep and reserve return ran in a page opened six minutes before the delay ended, on a
+  node started from its stored databases. Nothing was seen to be lost over the restart: the stored closure was the
+  same record (same closing transaction, same `seenAt`), and the first watchtower pass after it logged "waiting for
+  the commitment delay" again. What this run therefore does not show is a page left open without interruption from
+  the force close to the reserve's return.
+- **The first reading of `fiber.channels` after the force close said `ready`**, in both modes, with money to send
+  (401 CKB in browser mode). It was taken in the same second the node accepted the force close, before the
+  commitment was in a block, and the amounts in it are those from between the two payments, so the list was one the
+  hook had fetched before the close. The harness force closes through `fiber.node.shutdownChannel`, which does not
+  refresh the hook's list the way `fiber.closeChannel` does, and the hook refreshes by itself every 10 s
+  (`wallet-hooks.ts`); that this is the whole explanation is inferred from the code, not measured. The next reading,
+  61 s later, was `closing` with nothing to send. What the list showed in between was not read, so this run cannot
+  say how long after an accepted force close the list can still say `ready`, nor what it shows between the node
+  accepting the close and the watchtower recording the commitment (here 24 s later, at 20:30:25).
+- **The empty list at 00:18:49** in browser mode is the hook's list in the second the node came back after the
+  restart, before its first refresh; the reading a minute later was `closing` again. Whether a reader of
+  `fiber.channels` should see an empty list at that moment is not judged here.
+- **The peer claimed first again, in both modes**, four blocks after the delay ended. The in-page watchtower's pass
+  at 00:24:48 (harness clock) came about four seconds after the block that ended the delay (00:24:44) and logged
+  nothing new; its next pass, at 00:25:48, claimed from the successor cell the peer's claim had left about 23 s
+  earlier. So unlike on 2026-11-18 the console shows no attempt to claim the commitment cell itself, and no rejected
+  claim. The claim by the user's side ahead of the peer's has still not been committed live.
+- **Hosted mode returned the reserve in a second sweep**, about ten minutes after the share (see above). Nothing was
+  lost; it cost one more transaction fee (7100 shannons) and the wait.
+- **The payments needed a wait for a route:** the first estimates found no route (from 20:27:31 in hosted mode and
+  20:27:36 in browser mode); the hosted account's payment went through at 20:28:48 and the browser account's at
+  20:30:00. The hosted page's console has seven "status of 400" resource errors between 20:27:31 and 20:28:32, one
+  about every ten seconds, which is when its estimates were failing; they are taken to be those estimates.
+- The disposable mailboxes gave no trouble: each account signed in once.
+
+### Not covered by this run
+
+- A page open without interruption for the whole delay (the restart), a page closed for longer than about a minute,
+  and a page that is closed when the delay ends.
+- The time after the reserve's return in browser mode: the harness ends a run once nothing is left at the node's
+  key, a minute after the return here. Not seen live: a reload of the page after the verdict, a verdict taken back
+  (a reorganization), and whether anything else is sent from the node's key later.
+- `fiber.channels` between the readings (one about every minute), and its state before the force close other than
+  the stale reading above.
+- A claim by the user's side of the commitment cell itself, ahead of the peer's.
+- A force close with a payment pending, a force close started by the peer, and a peer that never claims its part.
+- More than one channel on a node (the reserve is held until every channel is finished), token (UDT) channels, a
+  private channel, and any peer other than the one public testnet node.
+- Accounts other than email-code accounts (an EVM wallet or a passkey sign-in), and anything but one browser
+  (headless Chromium) on one machine.
+- The package as published and the deployed website: the SDK was built locally from `main` at the release commit.
+  That the published 0.2.16 package is the same code was not checked.
+- The hosted node's and the API's own logs: only the chain and the SDK's view of the node were read.
+- Mainnet.
+
+### Reading it from the chain
+
+```bash
+node research/e2e/trace-close.mjs 0xfaec279d6cce9aeccdf95b1811e727bfab63c61f994890f47dc86cb0ad25e373:0 0xeb000b111292e56550978868c59df737146b0411a709ac175d9c8bdb039ad38c:0
+```
+
+### Checks
+
+This section, and three pointers to it in the 2026-11-18 text above, are the only change: no SDK, server or harness
+code. On this branch, with
+`KEYWAY_AUTH_TEST_DATABASE_URL` unset: `npm test` ran 743 tests (632 passed, 0 failed, 111 skipped) and
+`npm run typecheck` passes.
