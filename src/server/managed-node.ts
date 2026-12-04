@@ -248,8 +248,35 @@ function managedNodeClient(userId: string): ManagedNodeClient {
       ? process.env.KEYWAY_MANAGED_FIBER_RPC_TOKEN
       : process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN,
   });
+  // Every method goes through `call`, so this is where the host's refusal of a new user is recognised.
+  const call = client.call.bind(client);
+  client.call = (async (...args: Parameters<typeof call>) => {
+    try {
+      return await call(...args);
+    } catch (error) {
+      throw hostedNodeFailure(error);
+    }
+  }) as typeof client.call;
   clients.set(userId, client);
   return client;
+}
+
+/** A user who has no hosted node asked for one, and the host can't make it: it is full, or its disk is. */
+export class HostedNodeUnavailableError extends Error {
+  readonly code = "HOSTED_NODE_UNAVAILABLE";
+  constructor() {
+    super("Hosted Fiber nodes are full right now. Try again later, or use a browser node.");
+    this.name = "HostedNodeUnavailableError";
+  }
+}
+
+/**
+ * The host answers 507 only when a user with no node can't be given one. Nothing has reached a node then, so the
+ * failure is named. Every other failure is passed on as it is: the payment flow reads those to tell a payment
+ * that was never sent from one whose outcome is unknown.
+ */
+export function hostedNodeFailure(error: unknown): unknown {
+  return error instanceof Error && /^HTTP error: 507\b/.test(error.message) ? new HostedNodeUnavailableError() : error;
 }
 
 function managedHostUrl(): string {

@@ -30,7 +30,8 @@ import {
   removeApplicationOrigin,
   updateApplication,
 } from "./applications.ts";
-import { managedFiberNode, managedNodeReady, managedNodeRequest, sweepHostedSettlement } from "./managed-node.ts";
+import { HostedNodeUnavailableError, managedFiberNode, managedNodeReady, managedNodeRequest, sweepHostedSettlement } from "./managed-node.ts";
+import { assignBrowserNode, assignedNodeKind } from "./node-kind.ts";
 import { fiberPayment } from "./fiber-payments.ts";
 import { runIdempotentMutation } from "./idempotency.ts";
 import { recordSigningEvent } from "./security-alerts.ts";
@@ -88,6 +89,13 @@ export async function handleKeyWayRequest(request: Request): Promise<Response> {
     for (const [name, value] of cors) response.headers.set(name, value);
     return response;
   } catch (error) {
+    // A new user can't be given a hosted node. Named with a code, so an app can send that user to a browser node.
+    if (error instanceof HostedNodeUnavailableError) {
+      console.error("[keyway] request failed", { status: 503, cause: "hosted-node-unavailable" });
+      const response = Response.json({ error: error.message, code: error.code }, { status: 503, headers: cors ?? new Headers(SECURITY_HEADERS) });
+      response.headers.set("Retry-After", "300");
+      return response;
+    }
     // Database, network and DNS failures name internal hosts: callers get one plain sentence, operators a code.
     // A Postgres data or constraint error (SQLSTATE class 22 or 23) comes from the request's own input.
     if (isInputError(error)) {
@@ -166,6 +174,12 @@ async function managedNodeHttpRequest(request: Request): Promise<Response> {
   if (rateLimit) {
     const limit = await consumeRateLimit(`${rateLimit.key}:${user.id}`, rateLimit.rule);
     if (!limit.allowed) throw new Error(`${rateLimit.message}. Try again in ${limit.retryAfter ?? 60} seconds`);
+  }
+  // Which kind of node this user was assigned, if any, and the assignment itself (node-kind.ts).
+  if (operation === "node-kind") return Response.json({ kind: await assignedNodeKind(user.id) }, { headers: { "Cache-Control": "no-store" } });
+  if (operation === "use-browser-node") {
+    await assignBrowserNode(user.id);
+    return Response.json({ kind: "browser" }, { headers: { "Cache-Control": "no-store" } });
   }
   if (operation === "pay") {
     const scope = await resolveAuthScope(request);

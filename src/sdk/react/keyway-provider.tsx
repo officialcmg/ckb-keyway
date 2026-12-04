@@ -33,6 +33,8 @@ import type { ApproveFiberChannelOpen, FiberChannelOpenPreview } from "../browse
 import type { ApproveFiberPayment } from "../browser/fiber-payment";
 import { loginCodeUsedUp, type EmailCodeReason, type RequestEmailCode } from "../browser/email-code";
 import { friendlyKeyWayError } from "../browser/friendly-error";
+import { toKeyWayError } from "../browser/keyway-error";
+import { connectWithFallback } from "../browser/node-fallback";
 import { changeRecoveryBackup, createJoyIdBackup as createJoyIdBackupWithSigner, enableRecovery, recoveryAccountAddress, requestBackupChallenge, type ApproveBackupChange, type ApproveRecovery, type BackupChanged, type BackupChangePreview, type RecoveryEnabled, type RecoveryPreview } from "../browser/account-recovery";
 import type { RecoveryBackup, RecoveryBackupProof } from "../browser/recovery-backups";
 import {
@@ -116,6 +118,13 @@ export type KeyWayProviderProps = {
   autoStartFiber?: boolean;
   /** Where the user's Fiber node runs: on KeyWay's servers (default) or in this page. */
   fiberNode?: FiberNodeKind;
+  /**
+   * With `fiberNode="hosted"`: a user who has no hosted node, at a time KeyWay can't make one, gets a browser node
+   * instead, and keeps it from then on (the two are separate nodes, so their channels would not follow them back).
+   * The page must be cross-origin isolated, as for `fiberNode="browser"`. Without this, starting Fiber fails for
+   * that user with a `KeyWayError` whose code is `HOSTED_NODE_UNAVAILABLE`.
+   */
+  fiberNodeFallback?: "browser";
   /**
    * The page on this site JoyID returns to when a JoyID backup can't use JoyID's own window (pages with
    * `Cross-Origin-Opener-Policy: same-origin`). It must render KeyWayProvider. Defaults to the current page.
@@ -264,6 +273,7 @@ export function KeyWayProvider({
   approveBackupChange,
   autoStartFiber = false,
   fiberNode = "hosted",
+  fiberNodeFallback,
   joyIdReturnPath,
   onError,
   onFiberStartup,
@@ -290,6 +300,8 @@ export function KeyWayProvider({
   const [limitRequest, setLimitRequest] = useState<{ offer: SendLimitOffer; resolve: (amount: bigint | null) => void }>();
   const askDailyLimit = (offer: SendLimitOffer) => new Promise<bigint | null>((resolve) => setLimitRequest({ offer, resolve }));
   const [connection, setConnection] = useState<KeyWayConnection>();
+  // The kind of node in use: with `fiberNodeFallback`, a user's node can run in the page though the app asked for hosted.
+  const nodeKind: FiberNodeKind = connection?.mode ?? fiberNode;
   const [wallet, setWallet] = useState<PublicWallet>();
   const [status, setStatus] = useState<KeyWayStatus>("idle");
   const [error, setError] = useState<Error>();
@@ -373,8 +385,7 @@ export function KeyWayProvider({
       }
 
       try {
-        const connectNode = fiberNode === "hosted" ? connectManagedKeyWay : connectKeyWay;
-        const next = await connectNode({
+        const connectAs = (kind: FiberNodeKind) => (kind === "hosted" ? connectManagedKeyWay : connectKeyWay)({
           authToken,
           apiClient: api,
           approveFiberChannelOpen: (preview) => {
@@ -391,7 +402,7 @@ export function KeyWayProvider({
             approveFiberChannelSettings: (preview) => callbacksRef.current.approveFiberChannelSettings?.(preview) ?? approvalsRef.current.channelSettings.ask(preview),
             settled: fiberSettled,
           }),
-          ...(fiberNode === "browser" ? {
+          ...(kind === "browser" ? {
             onLeaseLost: (leaseError: Error) => {
               if (run !== runRef.current) return;
               if (connectionRef.current) stoppedNodes.add(connectionRef.current.keyway);
@@ -416,6 +427,15 @@ export function KeyWayProvider({
             callbacksRef.current.onFiberStartup?.(event);
           },
         });
+        const next = await connectWithFallback<KeyWayConnection>({
+          requested: fiberNode,
+          fallback: fiberNodeFallback,
+          assignedNodeKind: () => api.assignedNodeKind(authToken),
+          useBrowserNode: () => api.useBrowserNode(authToken),
+          connect: connectAs,
+          isolated: () => typeof window !== "undefined" && window.crossOriginIsolated === true,
+          current: () => run === runRef.current,
+        });
         if (run !== runRef.current) {
           if (loggingOutRef.current > 0 && !connectionRef.current) {
             // A logout overtook it and is waiting for this connect: it takes this node as the connection, so the
@@ -436,7 +456,9 @@ export function KeyWayProvider({
         setStatus("connected");
         return next;
       } catch (cause) {
-        const nextError = cause instanceof Error ? cause : new Error("Could not connect KeyWay");
+        const failure = cause instanceof Error ? cause : new Error("Could not connect KeyWay");
+        // Named, so an app can tell "no hosted node for this new user" from every other failure.
+        const nextError = toKeyWayError(failure).code === "HOSTED_NODE_UNAVAILABLE" ? toKeyWayError(failure) : failure;
         if (run === runRef.current) {
           setError(nextError);
           setFiberError(nextError);
@@ -695,7 +717,7 @@ export function KeyWayProvider({
       connectionRef.current = undefined;
       if (current) void current.keyway.stop();
     };
-  }, [authenticated, authToken, appId, autoStartFiber, fiberNode, joyIdHold]);
+  }, [authenticated, authToken, appId, autoStartFiber, fiberNode, fiberNodeFallback, joyIdHold]);
 
   // The JoyID window: hands requests to JoyID and answers back to the tab that opened it.
   useEffect(() => {
@@ -792,7 +814,7 @@ export function KeyWayProvider({
   function leaveForJoyId() {
     const approvals = approvalsRef.current;
     return stopBrowserNodeForRedirect({
-      kind: fiberNode,
+      kind: nodeKind,
       busy: fiberOperationsRef.current > 0 || [approvals.funding, approvals.channelClose, approvals.peer, approvals.channelSettings].some((approval) => approval.request),
       starting: operationRef.current,
       running: () => Boolean(connectionRef.current),
@@ -865,7 +887,7 @@ export function KeyWayProvider({
       ready,
       authenticated,
       user,
-      fiberNode,
+      fiberNode: nodeKind,
       connection,
       wallet,
       signer,
@@ -933,7 +955,7 @@ export function KeyWayProvider({
           answer={(code) => { codeRequest.resolve(code); setCodeRequest(undefined); }}
         />
       ) : null}
-      {channelClose.request ? <KeyWayChannelCloseModal theme={theme} appName={resolvedAppName} fiberNode={fiberNode} preview={channelClose.request.preview} step={channelClose.request} answer={channelClose.answer} /> : null}
+      {channelClose.request ? <KeyWayChannelCloseModal theme={theme} appName={resolvedAppName} fiberNode={nodeKind} preview={channelClose.request.preview} step={channelClose.request} answer={channelClose.answer} /> : null}
       {peer.request ? <KeyWayPeerModal theme={theme} appName={resolvedAppName} preview={peer.request.preview} step={peer.request} answer={peer.answer} /> : null}
       {channelSettings.request ? <KeyWayChannelSettingsModal theme={theme} appName={resolvedAppName} preview={channelSettings.request.preview} step={channelSettings.request} answer={channelSettings.answer} /> : null}
       {funding.request ? <KeyWayFundingModal theme={theme} appName={resolvedAppName} preview={funding.request.preview} step={funding.request} answer={funding.answer} /> : null}

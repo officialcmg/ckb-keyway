@@ -1,6 +1,7 @@
 export type KeyWayErrorCode =
   | "CROSS_ORIGIN_ISOLATION_REQUIRED"
   | "DEVICE_IN_USE"
+  | "HOSTED_NODE_UNAVAILABLE"
   | "INVOICE_EXPIRED"
   | "SELF_PAYMENT"
   | "NO_ROUTE"
@@ -31,6 +32,11 @@ export function toKeyWayError(value: unknown, fallback: KeyWayErrorCode = "UNKNO
   const message = cause.message;
   const normalized = message.toLowerCase();
 
+  // A user with no hosted node asked for one and KeyWay couldn't make it. The user has no node to lose, so an app
+  // can start a browser node for them instead (see `fiberNodeFallback` on the provider).
+  if ((value as { code?: unknown }).code === "HOSTED_NODE_UNAVAILABLE") {
+    return error("HOSTED_NODE_UNAVAILABLE", message, true, cause);
+  }
   if (normalized.includes("isn't available through keyway")) {
     return error("UNSUPPORTED_METHOD", message, false, cause);
   }

@@ -7,7 +7,8 @@ export type KeyWayApiClientOptions = {
 };
 
 export class KeyWayApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  /** `code` names the failure when the API gives it one, such as "HOSTED_NODE_UNAVAILABLE". */
+  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
 }
 
 export type NodeBackupPayload = {
@@ -133,6 +134,17 @@ export class KeyWayApiClient {
       : undefined);
   }
 
+  /** "browser" for a user who was given a browser node because no hosted node could be made; otherwise null. */
+  async assignedNodeKind(authToken: string): Promise<"browser" | null> {
+    const { kind } = await this.managedNode<{ kind?: unknown }>(authToken, { operation: "node-kind" });
+    return kind === "browser" ? "browser" : null;
+  }
+
+  /** Records that this user's Fiber node runs in the browser from now on. */
+  async useBrowserNode(authToken: string): Promise<void> {
+    await this.managedNode(authToken, { operation: "use-browser-node" });
+  }
+
   /** KeyWay's watchtower for browser nodes: register a channel, send its newest revocation, or read the status. */
   watchtower<T = unknown>(authToken: string, body: Record<string, unknown>): Promise<T> {
     return this.json(`${KEYWAY_API_PATH}/watchtower`, authToken, body);
@@ -172,7 +184,7 @@ export class KeyWayApiClient {
       body: JSON.stringify(body),
     });
     const result = await response.json();
-    if (!response.ok) throw new KeyWayApiError(result.error ?? "KeyWay request failed", response.status);
+    if (!response.ok) throw new KeyWayApiError(result.error ?? "KeyWay request failed", response.status, typeof result.code === "string" ? result.code : undefined);
     return result;
   }
 
@@ -184,7 +196,7 @@ export class KeyWayApiClient {
   ): Promise<T> {
     const response = await this.request(path, authToken, body, extraHeaders);
     const result = await response.json();
-    if (!response.ok) throw new KeyWayApiError(result.error ?? "KeyWay request failed", response.status);
+    if (!response.ok) throw new KeyWayApiError(result.error ?? "KeyWay request failed", response.status, typeof result.code === "string" ? result.code : undefined);
     return result;
   }
 

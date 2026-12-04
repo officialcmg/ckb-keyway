@@ -278,3 +278,17 @@ test("a hosted channel's funding pays at least CKB's minimum fee rate", async ()
   await open();
   assert.deepEqual(opened, ["0x3e8", undefined]);
 });
+
+test("only the host's 'no node can be made for this user' answer is named; other failures pass through untouched", async () => {
+  const { HostedNodeUnavailableError, hostedNodeFailure } = await import("../src/server/managed-node.ts");
+  const named = hostedNodeFailure(new Error("HTTP error: 507 Insufficient Storage"));
+  assert.ok(named instanceof HostedNodeUnavailableError);
+  assert.equal((named as InstanceType<typeof HostedNodeUnavailableError>).code, "HOSTED_NODE_UNAVAILABLE");
+  // A node that exists but can't run, a failed call and a lost connection keep their own errors: the payment flow
+  // reads those to tell a payment that was never sent from one whose outcome is unknown.
+  for (const message of ["HTTP error: 503 Service Unavailable", "HTTP error: 502 Bad Gateway", "HTTP error: 5070", "fetch failed"]) {
+    const error = new Error(message);
+    assert.equal(hostedNodeFailure(error), error);
+  }
+  assert.equal(hostedNodeFailure("HTTP error: 507 Insufficient Storage"), "HTTP error: 507 Insufficient Storage");
+});

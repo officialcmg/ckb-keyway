@@ -38,6 +38,10 @@ With a browser node, the account's Fiber lease expired or another device took it
 
 With a browser node, another browser still holds the Fiber lease, or the previous browser did not complete an explicit logout and encrypted backup. Log out on the active device before moving the account.
 
+## `Hosted Fiber nodes are full right now` or `HOSTED_NODE_UNAVAILABLE`
+
+A user who has no hosted node asked for one, and KeyWay couldn't make it. Users who already have a hosted node are not affected. Try again later, or set `fiberNodeFallback="browser"` on the provider so that user gets a browser node instead. See [When no hosted node is available](/fiber-node#when-no-hosted-node-is-available).
+
 ## A payment has no route
 
 The public graph did not contain a route with enough outbound liquidity for the requested amount.

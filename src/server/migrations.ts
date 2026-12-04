@@ -532,4 +532,12 @@ export const migrations: Array<{
       primary key (host_user, digest)
     )`,
   },
+  {
+    version: 35, name: "browser-node-fallbacks",
+    // Users given a browser node because no hosted node could be made for them. They stay on it (node-kind.ts).
+    up: (sql) => sql`create table keyway_v2_browser_node_fallbacks (
+      user_id uuid primary key,
+      created_at timestamptz not null default now()
+    )`,
+  },
 ];

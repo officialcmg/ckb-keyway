@@ -176,8 +176,18 @@ async function handleRequest(request, response) {
     response.end(upstream.body);
   } catch (error) {
     logError(error);
-    send(response, 502, { error: error instanceof Error ? error.message : "Managed node failed" });
+    send(response, failureStatus(error), { error: error instanceof Error ? error.message : "Managed node failed" });
   }
+}
+
+/**
+ * The status a failed request is answered with. The API can only tell failures apart by this:
+ * 507 when a user who has no node can't be given one (no room, or no disk space), 503 when a node that exists
+ * can't run right now, 502 for anything else.
+ */
+export function failureStatus(error) {
+  if (!(error instanceof RoomError)) return 502;
+  return error.fresh ? 507 : 503;
 }
 
 /**
@@ -411,7 +421,20 @@ export async function withUserOperation(userId, operation) {
  * none. Every start checks the node's channels and marks it by them, so a node started on demand is never taken
  * for one from before markers.
  */
-async function ensureNode(userId, { provision = true } = {}) {
+async function ensureNode(userId, options) {
+  try {
+    return await admitNode(userId, options);
+  } catch (error) {
+    // A refusal says whether the user had a node already: only one who has none may be sent elsewhere for one.
+    // Unknown counts as having one.
+    if (error instanceof RoomError && error.fresh === undefined) {
+      error.fresh = !(await fileExists(managedDataDir(userId)).catch(() => true));
+    }
+    throw error;
+  }
+}
+
+async function admitNode(userId, { provision = true } = {}) {
   if (!USER_ID.test(userId)) throw new Error("Managed user ID is invalid");
   if (shuttingDown) throw new Error("Managed host is shutting down");
   if (await isRetired(userId)) throw new Error("Legacy Fiber node has been retired");
