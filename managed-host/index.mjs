@@ -4,7 +4,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 
@@ -500,14 +500,16 @@ class RoomError extends Error {}
 export async function diskHasRoom(directory = required("KEYWAY_MANAGED_DATA_DIR", "/fiber/users")) {
   const configured = Number(process.env.KEYWAY_MANAGED_MIN_FREE_BYTES);
   const floor = Number.isFinite(configured) && configured >= 0 && process.env.KEYWAY_MANAGED_MIN_FREE_BYTES !== "" ? configured : MIN_FREE_BYTES;
-  try {
-    const disk = await statfs(directory);
-    diskLow = Number(disk.bavail) * Number(disk.bsize) < floor;
-  } catch (error) {
-    // A host that has made no node yet has no data directory to measure.
-    if (error?.code !== "ENOENT") throw error;
-    diskLow = false;
+  let disk;
+  // A host that has made no node yet has no data directory: the nearest folder above it is on the same disk.
+  for (let path = directory; !disk; path = dirname(path)) {
+    try {
+      disk = await statfs(path);
+    } catch (error) {
+      if (error?.code !== "ENOENT" || dirname(path) === path) throw error;
+    }
   }
+  diskLow = Number(disk.bavail) * Number(disk.bsize) < floor;
   return !diskLow;
 }
 

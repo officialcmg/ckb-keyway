@@ -345,8 +345,11 @@ test("with the disk nearly full no new node is created, existing nodes still sta
   assert.equal(await request(B), 200);
   assert.deepEqual(running(), [A, B]);
   assert.deepEqual({ status: module.readiness().status, diskLow: module.readiness().diskLow }, { status: "ready", diskLow: false });
-  // A host that has made no node yet has nothing to measure, and that is not a full disk.
-  assert.equal(await module.diskHasRoom(join(root, "missing")), true);
+  // A host that has made no node yet has no data folder: the disk it will be made on is measured.
+  assert.equal(await module.diskHasRoom(join(root, "missing", "users")), true);
+  process.env.KEYWAY_MANAGED_MIN_FREE_BYTES = String(Number.MAX_SAFE_INTEGER);
+  assert.equal(await module.diskHasRoom(join(root, "missing", "users")), false);
+  assert.equal(module.readiness().diskLow, true);
 });
 
 test("only connecting a hosted node creates one; no other call does", async (context) => {
