@@ -480,7 +480,7 @@ test("a node with channels that crashes is restarted until it runs, and /readyz 
   const { module, root, request, running, withChannels } = await host(context);
   await withChannels(F);
   assert.equal(await request(F), 200);
-  assert.deepEqual(module.readiness?.(), { status: "ready", nodes: 1, maxNodes: 2, offline: 0 });
+  assert.deepEqual(module.readiness?.(), { status: "ready", nodes: 1, maxNodes: 2, offline: 0, diskLow: false });
   // It crashes, and its first restarts fail.
   await writeFile(join(root, "users", F, "fail-start"), "");
   process.kill(Number(await readFile(join(root, "users", F, "pid"), "utf8")), "SIGKILL");
@@ -489,7 +489,7 @@ test("a node with channels that crashes is restarted until it runs, and /readyz 
   const whileOffline = module.readiness?.();
   await rm(join(root, "users", F, "fail-start"));
   await until(async () => running().includes(F));
-  assert.deepEqual(whileOffline, { status: "degraded", nodes: 0, maxNodes: 2, offline: 1 });
+  assert.deepEqual(whileOffline, { status: "degraded", nodes: 0, maxNodes: 2, offline: 1, diskLow: false });
   assert.deepEqual(module.readiness(), { status: "ready", nodes: 1, maxNodes: 2, offline: 0, diskLow: false });
 });
 
