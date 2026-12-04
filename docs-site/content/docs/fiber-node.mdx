@@ -85,7 +85,11 @@ Hosted nodes also refuse peer addresses that resolve to private or internal netw
 
 ## Tokens
 
-Tokens are first class. Fiber channels and payments work in any token the peer accepts, such as RUSD on testnet. The tokens a node accepts, with their type scripts, are listed in `nodeInfo().udt_cfg_infos`.
+<Callout type="warn" title="Token channels are in preview">
+  CKB channels have been run end to end on testnet in both node modes. Token channels have not yet, and after a force close a node in the browser does not reclaim tokens yet. Build on CKB channels for now.
+</Callout>
+
+Fiber's token methods are available: a node can hold channels and make payments in any token its peer accepts, such as RUSD on testnet. The tokens a node accepts, with their type scripts, are listed in `nodeInfo().udt_cfg_infos`.
 
 ```ts
 const info = await node.nodeInfo();

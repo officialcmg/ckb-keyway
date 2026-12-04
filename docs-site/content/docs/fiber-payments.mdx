@@ -34,6 +34,10 @@ The channel is funded from the user's CKB account, and KeyWay sets its close add
 
 ### Open a token channel
 
+<Callout type="warn" title="Token channels are in preview">
+  CKB channels have been run end to end on testnet in both node modes. Token channels have not yet, and after a force close a node in the browser does not reclaim tokens yet. Build on CKB channels for now.
+</Callout>
+
 Pass the token's type script as `udtTypeScript`, with `fundingAmount` in the token's smallest unit. The peer must accept the token; on testnet, Fiber's public peers accept RUSD. A token channel also locks some CKB as a reserve, which the dialog shows.
 
 ```ts
