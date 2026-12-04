@@ -287,7 +287,7 @@ delay ended at epoch 14306, block 557 of 1800: block 23271009, 00:24:44.
   blocks deep from block 23271047 (00:29:28), which is how `isBuried` counts (tip minus the claim's block, at least
   24). The page's watchtower pass runs once a minute; the pass at 00:28:48 (harness clock) came before that block
   and said nothing, the pass at 00:29:48 logged "is finished on-chain (settled); nothing is left to claim", and the
-  return was in a block about 10 s later, 30 s after block 23271047. Far inside the 45 minutes this run allowed for it.
+  return was in a block about 10 s later, 30 s after block 23271047. Far inside the 120 minutes this run allowed for it.
 - **What the node reported at that time:** `CLOSED` / `UNCOOPERATIVE_LOCAL|WAITING_ONCHAIN_SETTLEMENT`, with the
   commitment as its `shutdown_transaction_hash`, at every reading from 20:32:03 to the last one at 00:31:01. It never
   dropped `WAITING_ONCHAIN_SETTLEMENT`, as described for Fiber 0.10.1's browser node above. So the reserve was
