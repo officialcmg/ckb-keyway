@@ -292,3 +292,30 @@ test("only the host's 'no node can be made for this user' answer is named; other
   }
   assert.equal(hostedNodeFailure("HTTP error: 507 Insufficient Storage"), "HTTP error: 507 Insufficient Storage");
 });
+
+test("over HTTP, the host's 507 reaches the caller as the named error and its 503 as an ordinary failure", async (t) => {
+  const { createServer } = await import("node:http");
+  const { createHash } = await import("node:crypto");
+  const { HostedNodeUnavailableError, managedNodeRequest } = await import("../src/server/managed-node.ts");
+  const [refused, busy] = [crypto.randomUUID(), crypto.randomUUID()];
+  const hostUser = (userId: string) => createHash("sha256").update(userId).digest("hex");
+  // The host as it answers a refusal: a status and a JSON body, never a JSON-RPC response.
+  const server = createServer((request, response) => {
+    const status = request.url === `/users/${hostUser(refused)}` ? 507 : 503;
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: "Managed node capacity is full" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const before = { url: process.env.KEYWAY_MANAGED_FIBER_HOST_URL, token: process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN };
+  process.env.KEYWAY_MANAGED_FIBER_HOST_URL = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
+  process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN = "test-host-token";
+  t.after(() => {
+    server.close();
+    if (before.url === undefined) delete process.env.KEYWAY_MANAGED_FIBER_HOST_URL; else process.env.KEYWAY_MANAGED_FIBER_HOST_URL = before.url;
+    if (before.token === undefined) delete process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN; else process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN = before.token;
+  });
+
+  await assert.rejects(managedNodeRequest(refused, { operation: "status" }), (error) => error instanceof HostedNodeUnavailableError);
+  await assert.rejects(managedNodeRequest(busy, { operation: "status" }), (error) =>
+    !(error instanceof HostedNodeUnavailableError) && error instanceof Error && /HTTP error: 503/.test(error.message));
+});
