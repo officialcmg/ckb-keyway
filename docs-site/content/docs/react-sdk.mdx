@@ -18,6 +18,7 @@ icon: Code
 | `appName` | `CKB KeyWay` | Name shown in KeyWay's dialogs. Not the email sender or subject. |
 | `theme` | `light` | Light or dark dialogs. |
 | `fiberNode` | `hosted` | Where the user's Fiber node runs: `hosted` on KeyWay's servers, or `browser` in this page. |
+| `fiberNodeFallback` | none | Set to `browser` so a user who has no hosted node, at a time KeyWay can't make one, gets a browser node instead and keeps it from then on. See [When no hosted node is available](/fiber-node#when-no-hosted-node-is-available). |
 | `autoStartFiber` | `false` | Start Fiber as soon as the user signs in. Account recovery is always automatic. |
 | `joyIdReturnPath` | the current page | Where JoyID returns on a cross-origin isolated page ([JoyID backups](/account-recovery#joyid-on-a-cross-origin-isolated-page)). A path on your site that renders `KeyWayProvider`. |
 | `approveFiberChannelOpen` | built-in dialog | Your own approval for opening a channel. Receives `FiberChannelOpenPreview`. |
@@ -78,7 +79,7 @@ const {
 | Member | Behavior |
 | --- | --- |
 | `status` | `stopped`, `starting`, `running` or `error`. Running doesn't imply a funded channel. |
-| `fiberNode` | `hosted` or `browser`, from the provider. |
+| `fiberNode` | `hosted` or `browser`: the kind of node in use. With `fiberNodeFallback` it can be `browser` though the provider asked for `hosted`. |
 | `startupStage` | The current step while the node starts. |
 | `start()` | Starts a browser node, or connects to the user's hosted node. Doesn't fund a channel. |
 | `stop()` | Stops a browser node, or disconnects from a hosted node, which stays online. Doesn't close channels. |

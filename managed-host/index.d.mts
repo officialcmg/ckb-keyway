@@ -45,3 +45,5 @@ export function approvedFiberMigration(message: string, backedUp: boolean): bool
 export function sealKeyBackup(input: { userId: string; dataDir?: string; encryptionKey?: Buffer }): Promise<{ digest: string; sealed: string } | undefined>;
 export function openKeyBackup(input: { userId: string; sealed: string; encryptionKey?: Buffer }): Record<string, Buffer>;
 export function listKeyBackups(input?: { dataRoot?: string; encryptionKey?: Buffer }): Promise<{ users: Array<{ userId: string; digest: string }>; unreadable: number }>;
+export function failureStatus(error: unknown): number;
+export function declineUser(userId: string): Promise<{ declined: boolean }>;

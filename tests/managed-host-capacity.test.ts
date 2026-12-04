@@ -156,6 +156,7 @@ async function host(context: TestContext) {
     KEYWAY_MANAGED_BACKUP_DIR: join(root, "backups"),
     KEYWAY_MANAGED_BACKUP_KEY: "07".repeat(32),
     KEYWAY_MANAGED_RETIRED_DIR: join(root, "retired"),
+    KEYWAY_MANAGED_DECLINED_DIR: join(root, "declined"),
     KEYWAY_MANAGED_MAX_NODES: "2",
     CKB_NODE_RPC_URL: ckb.url,
   });
@@ -326,6 +327,64 @@ test("a node still starting when the host shuts down stops with it", async (cont
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   assert.equal(await admission, 502);
   assert.deepEqual(running(), []);
+});
+
+test("a refusal tells a user with no node (507) apart from one whose node can't run now (503)", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { root, module, request, withChannels } = await host(context);
+  const refusal = (user: string) => module
+    .proxyUserRequest(user, Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "node_info", params: [] })))
+    .then(({ status }) => status, (error) => module.failureStatus(error));
+  // Two nodes with channels fill the host.
+  assert.equal(await request(A), 200);
+  await withChannels(A);
+  assert.equal(await request(F), 200);
+  await withChannels(F);
+  context.mock.timers.tick(FEW_MINUTES);
+  // B has no node, and none can be made for it.
+  assert.equal(await refusal(B), 507);
+  assert.equal(await exists(join(root, "users", B)), false);
+  // C has a node from before, which can't run while the host is full.
+  await withChannels(C, []);
+  context.mock.timers.tick(FEW_MINUTES);
+  assert.equal(await refusal(C), 503);
+  // With the disk nearly full a user with no node gets the same answer as with the host full.
+  process.env.KEYWAY_MANAGED_MIN_FREE_BYTES = String(Number.MAX_SAFE_INTEGER);
+  context.after(() => { delete process.env.KEYWAY_MANAGED_MIN_FREE_BYTES; });
+  context.mock.timers.tick(FEW_MINUTES);
+  assert.equal(await refusal(B), 507);
+  // Anything else stays a plain failure.
+  assert.equal(module.failureStatus(new Error("Fiber node startup timed out")), 502);
+});
+
+test("a user whose node runs in the browser is never given a hosted one, and a user with a hosted node can't be declined", async (context) => {
+  const { root, module, request } = await host(context);
+  const refusal = (user: string) => module
+    .proxyUserRequest(user, Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "node_info", params: [] })))
+    .then(({ status }) => status, (error) => module.failureStatus(error));
+  // A has a hosted node: it stays a hosted user.
+  assert.equal(await request(A), 200);
+  assert.deepEqual(await module.withUserOperation(A, () => module.declineUser(A)), { declined: false });
+  assert.equal(await request(A), 200);
+  // B has none and is declined: there is room, and still no hosted node is made, however often it asks.
+  assert.deepEqual(await module.withUserOperation(B, () => module.declineUser(B)), { declined: true });
+  assert.deepEqual(await module.withUserOperation(B, () => module.declineUser(B)), { declined: true });
+  assert.equal(await refusal(B), 507);
+  assert.equal(await refusal(B), 507);
+  assert.equal(await exists(join(root, "users", B)), false);
+  // F's node was set aside by a restore that didn't finish: its keys and channels are still on the disk, so F is
+  // not a user without a node. It can't be declined, and with the disk nearly full it is not told to go elsewhere.
+  await mkdir(join(root, "users", `${F}.previous`, "ckb"), { recursive: true });
+  assert.deepEqual(await module.withUserOperation(F, () => module.declineUser(F)), { declined: false });
+  process.env.KEYWAY_MANAGED_MIN_FREE_BYTES = String(Number.MAX_SAFE_INTEGER);
+  context.after(() => { delete process.env.KEYWAY_MANAGED_MIN_FREE_BYTES; });
+  assert.notEqual(await refusal(F), 507);
+  delete process.env.KEYWAY_MANAGED_MIN_FREE_BYTES;
+  // A request that is creating C's node and a decline for C, sent together: whichever runs first decides, and
+  // C never ends up both with a hosted node and declined.
+  const [started, declined] = await Promise.all([request(C), module.withUserOperation(C, () => module.declineUser(C))]);
+  assert.equal(started === 200, !declined.declined);
+  assert.equal(await exists(join(root, "users", C)), !declined.declined);
 });
 
 test("with the disk nearly full no new node is created, existing nodes still start, and /readyz says so", async (context) => {

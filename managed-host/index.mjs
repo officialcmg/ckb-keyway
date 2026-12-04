@@ -133,6 +133,11 @@ async function handleRequest(request, response) {
     if (retirement) {
       return send(response, 200, await withUserOperation(retirement[1], () => retireUser(retirement[1])));
     }
+    const decline = request.method === "POST" && /^\/users\/([0-9a-f]{64})\/decline$/.exec(request.url ?? "");
+    if (decline) {
+      // In the same queue as the user's node requests, so it can't cross a request that is creating their node.
+      return send(response, 200, await withUserOperation(decline[1], () => declineUser(decline[1])));
+    }
     const purge = request.method === "POST" && /^\/users\/([0-9a-f]{64})\/purge-retired$/.exec(request.url ?? "");
     if (purge) {
       const { confirmUserId } = await readJsonBody(request);
@@ -176,8 +181,18 @@ async function handleRequest(request, response) {
     response.end(upstream.body);
   } catch (error) {
     logError(error);
-    send(response, 502, { error: error instanceof Error ? error.message : "Managed node failed" });
+    send(response, failureStatus(error), { error: error instanceof Error ? error.message : "Managed node failed" });
   }
+}
+
+/**
+ * The status a failed request is answered with. The API can only tell failures apart by this:
+ * 507 when a user who has no node can't be given one (no room, or no disk space), 503 when a node that exists
+ * can't run right now, 502 for anything else.
+ */
+export function failureStatus(error) {
+  if (!(error instanceof RoomError)) return 502;
+  return error.fresh ? 507 : 503;
 }
 
 /**
@@ -411,7 +426,29 @@ export async function withUserOperation(userId, operation) {
  * none. Every start checks the node's channels and marks it by them, so a node started on demand is never taken
  * for one from before markers.
  */
-async function ensureNode(userId, { provision = true } = {}) {
+async function ensureNode(userId, options) {
+  try {
+    return await admitNode(userId, options);
+  } catch (error) {
+    // A refusal says whether the user had a node already: only one who has none may be sent elsewhere for one.
+    // Unknown counts as having one.
+    if (error instanceof RoomError && error.fresh === undefined) {
+      error.fresh = !(await hasNodeData(userId).catch(() => true));
+    }
+    throw error;
+  }
+}
+
+/**
+ * Whether the user has a hosted node on this disk: its folder, or the folder a restore set aside and didn't
+ * finish swapping back (see restoreSnapshot), which still holds the node's keys and channels.
+ */
+async function hasNodeData(userId) {
+  const dataDir = managedDataDir(userId);
+  return await fileExists(dataDir) || await fileExists(`${dataDir}.previous`);
+}
+
+async function admitNode(userId, { provision = true } = {}) {
   if (!USER_ID.test(userId)) throw new Error("Managed user ID is invalid");
   if (shuttingDown) throw new Error("Managed host is shutting down");
   if (await isRetired(userId)) throw new Error("Legacy Fiber node has been retired");
@@ -424,8 +461,12 @@ async function ensureNode(userId, { provision = true } = {}) {
   const existing = current();
   if (existing) return existing;
   if (!provision && !(await fileExists(managedDataDir(userId)))) throw new Error("This account has no hosted Fiber node yet");
-  // Only a new node is refused for space: one that exists already has its database on the disk.
-  if (!(await fileExists(managedDataDir(userId))) && !(await diskHasRoom())) throw new RoomError("Managed node capacity is full");
+  if (!(await hasNodeData(userId))) {
+    // A user whose node runs in the browser is never given a hosted one as well (see declineUser).
+    if (await isDeclined(userId)) throw new RoomError("This account's Fiber node runs in the browser");
+    // Only a new node is refused for space: one that exists already has its database on the disk.
+    if (!(await diskHasRoom())) throw new RoomError("Managed node capacity is full");
+  }
   // Checked before any node is stopped to make room for one that can't start.
   try {
     await requireCleanRestore(managedDataDir(userId));
@@ -506,6 +547,32 @@ function hold(userId, node) {
 }
 
 class RoomError extends Error {}
+
+function declinedPath(userId) {
+  if (!USER_ID.test(userId)) throw new Error("Managed user ID is invalid");
+  return join(required("KEYWAY_MANAGED_DECLINED_DIR", "/fiber/declined"), userId);
+}
+
+async function isDeclined(userId) {
+  return fileExists(declinedPath(userId));
+}
+
+/**
+ * Records that this user's Fiber node runs in the browser, so no hosted node is ever made for them: a hosted node
+ * and a browser node are separate nodes, and a user must not end up with both. Refused (`declined: false`) for a
+ * user who has a hosted node already. Run in the user's own queue (withUserOperation), a request that is creating
+ * their node has either finished, and is seen here, or runs after this and is refused.
+ */
+export async function declineUser(userId) {
+  if (await hasNodeData(userId)) return { declined: false };
+  await mkdir(required("KEYWAY_MANAGED_DECLINED_DIR", "/fiber/declined"), { recursive: true });
+  try {
+    await writeFile(declinedPath(userId), JSON.stringify({ declinedAt: new Date().toISOString() }), { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+  }
+  return { declined: true };
+}
 
 /** Whether the disk the nodes live on has room for one more, and notes the answer for `readiness`. */
 export async function diskHasRoom(directory = required("KEYWAY_MANAGED_DATA_DIR", "/fiber/users")) {
