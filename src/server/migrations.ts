@@ -520,4 +520,16 @@ export const migrations: Array<{
       genesis_transaction text check (genesis_transaction ~ '^0x[0-9a-f]{64}$')
     )`,
   },
+  {
+    version: 34, name: "managed-key-backups",
+    // Sealed copies of each hosted node's key files, fetched from the node host, so the keys are in the database's
+    // off-site backups and not only on the host's disk. Only the host can open them; a changed key adds a row.
+    up: (sql) => sql`create table keyway_managed_key_backups (
+      host_user text not null check (host_user ~ '^[0-9a-f]{64}$'),
+      digest text not null check (digest ~ '^[0-9a-f]{64}$'),
+      sealed text not null,
+      created_at timestamptz not null default now(),
+      primary key (host_user, digest)
+    )`,
+  },
 ];

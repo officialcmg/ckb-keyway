@@ -256,6 +256,14 @@ function managedHostUrl(): string {
   return managedRpcUrl(requiredEnv("KEYWAY_MANAGED_FIBER_HOST_URL"));
 }
 
+/** A GET to the hosted node host, with the token only the API holds. */
+export function managedHostGet(path: string): Promise<Response> {
+  return fetch(new URL(path, managedHostUrl()), {
+    headers: { Authorization: `Bearer ${requiredEnv("KEYWAY_MANAGED_FIBER_HOST_TOKEN")}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
 export function parseManagedNodeAssignments(raw: string): Map<string, string> {
   let parsed: unknown;
   try {

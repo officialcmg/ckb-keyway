@@ -42,3 +42,6 @@ export function startKnownNodes(users: string[]): Promise<void>;
 export function runningUsers(): string[];
 export function shutdown(): Promise<void>;
 export function approvedFiberMigration(message: string, backedUp: boolean): boolean;
+export function sealKeyBackup(input: { userId: string; dataDir?: string; encryptionKey?: Buffer }): Promise<{ digest: string; sealed: string } | undefined>;
+export function openKeyBackup(input: { userId: string; sealed: string; encryptionKey?: Buffer }): Record<string, Buffer>;
+export function listKeyBackups(input?: { dataRoot?: string; encryptionKey?: Buffer }): Promise<{ users: Array<{ userId: string; digest: string }>; unreadable: number }>;

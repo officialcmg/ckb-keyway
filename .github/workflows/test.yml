@@ -1,0 +1,48 @@
+name: Tests
+
+# Runs the typecheck and every test on each pull request and on each change to main.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: keyway-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Tests that need no database
+        run: npm test
+      - name: Tests against PostgreSQL 18
+        env:
+          KEYWAY_AUTH_TEST_DATABASE_URL: postgres://postgres:keyway-ci@localhost:5432/postgres
+        run: npm run test:auth:postgres

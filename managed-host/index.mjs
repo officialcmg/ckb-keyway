@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
@@ -9,6 +9,8 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 
 const USER_ID = /^[0-9a-f]{64}$/;
+// A node's keys: its CKB key (which Fiber seals with the secret-key password once it has run) and its identity key.
+const KEY_FILES = ["ckb/key", "fiber/sk"];
 const SNAPSHOT = /^snap-\d+$/;
 const CHANNELS_MARKER = "keyway-channels";
 // Written once a node's channels have been checked under the marker scheme. A node without it (one from before
@@ -148,6 +150,15 @@ async function handleRequest(request, response) {
     if (restore) {
       const { name } = await readJsonBody(request);
       return send(response, 200, await withUserOperation(restore[1], () => restoreUser(restore[1], name)));
+    }
+    if (request.method === "GET" && request.url === "/key-backups") {
+      return send(response, 200, await listKeyBackups());
+    }
+    const keyBackup = request.method === "GET" && /^\/users\/([0-9a-f]{64})\/key-backup$/.exec(request.url ?? "");
+    if (keyBackup) {
+      // The API keeps these sealed copies in its database, so the keys outlive this host's disk. It can't open them.
+      const copy = await sealKeyBackup({ userId: keyBackup[1] });
+      return copy ? send(response, 200, copy) : send(response, 404, { error: "Not found" });
     }
     const settlement = request.method === "GET" && /^\/users\/([0-9a-f]{64})\/settlement-key$/.exec(request.url ?? "");
     if (settlement) {
@@ -966,6 +977,88 @@ export function waitForExit(child, timeout = 15_000) {
     });
     child.kill("SIGTERM");
   });
+}
+
+async function readKeyFiles(dataDir) {
+  const files = {};
+  for (const path of KEY_FILES) {
+    try {
+      files[path] = (await readFile(join(dataDir, path))).toString("base64");
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
+  return files;
+}
+
+/**
+ * A copy of a node's key files (not its channels), sealed with the backup key so that only this host can open it,
+ * and bound to the user so it can't be opened as anyone else's. `digest` names the keys without revealing them: it
+ * changes only when a key file does. Undefined while the node has no CKB key yet.
+ *
+ * Channel state is left out on purpose: it changes with every payment, and a node started from an old copy of it
+ * can lose its channel funds by publishing a state its peer has since replaced.
+ */
+export async function sealKeyBackup({ userId, dataDir = managedDataDir(userId), encryptionKey }) {
+  if (!USER_ID.test(userId)) throw new Error("A valid managed user id is required");
+  const key = backupKey(encryptionKey);
+  const files = await readKeyFiles(dataDir);
+  if (!files["ckb/key"]) return undefined;
+  const plain = Buffer.from(JSON.stringify({ userId, files }));
+  // Under a key of its own, derived from the backup key, so the key that seals is used for nothing else.
+  const digestKey = createHmac("sha256", key).update("keyway:key-backup-digest:v1").digest();
+  const digest = createHmac("sha256", digestKey).update(plain).digest("hex");
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(userId));
+  const data = Buffer.concat([cipher.update(plain), cipher.final()]);
+  return {
+    digest,
+    sealed: JSON.stringify({ format: 1, iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex"), data: data.toString("base64") }),
+  };
+}
+
+/** Opens a copy made by `sealKeyBackup` for this user: each key file's bytes, by its path under the node's folder. */
+export function openKeyBackup({ userId, sealed, encryptionKey }) {
+  const record = JSON.parse(sealed);
+  if (record?.format !== 1 || !/^[0-9a-f]{24}$/.test(record.iv) || !/^[0-9a-f]{32}$/.test(record.tag) || typeof record.data !== "string") {
+    throw new Error("Unsupported key backup format");
+  }
+  const decipher = createDecipheriv("aes-256-gcm", backupKey(encryptionKey), Buffer.from(record.iv, "hex"));
+  decipher.setAAD(Buffer.from(userId));
+  decipher.setAuthTag(Buffer.from(record.tag, "hex"));
+  const plain = JSON.parse(Buffer.concat([decipher.update(Buffer.from(record.data, "base64")), decipher.final()]).toString("utf8"));
+  if (plain?.userId !== userId) throw new Error("Key backup belongs to another user");
+  return Object.fromEntries(KEY_FILES.filter((path) => typeof plain.files?.[path] === "string").map((path) => [path, Buffer.from(plain.files[path], "base64")]));
+}
+
+/**
+ * Every node that has keys, with the digest of its current ones, so the API can tell which copies it lacks.
+ * `unreadable` counts the nodes whose keys could not be read; they don't stop the others being listed.
+ */
+export async function listKeyBackups({ dataRoot = required("KEYWAY_MANAGED_DATA_DIR", "/fiber/users"), encryptionKey } = {}) {
+  let entries;
+  try {
+    entries = await readdir(dataRoot, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return { users: [], unreadable: 0 };
+    throw error;
+  }
+  backupKey(encryptionKey);
+  const users = [];
+  let unreadable = 0;
+  // Retired users are listed too: a retired node's folder can still hold the key its last funds settled to.
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !USER_ID.test(entry.name)) continue;
+    try {
+      const copy = await sealKeyBackup({ userId: entry.name, dataDir: join(dataRoot, entry.name), encryptionKey });
+      if (copy) users.push({ userId: entry.name, digest: copy.digest });
+    } catch (error) {
+      unreadable += 1;
+      logError(error);
+    }
+  }
+  return { users, unreadable };
 }
 
 /**

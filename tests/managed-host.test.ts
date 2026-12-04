@@ -11,8 +11,11 @@ import {
   completeDatabaseOperation,
   createCkbKey,
   createSnapshot,
+  listKeyBackups,
   listSnapshots,
   managedUserId,
+  openKeyBackup,
+  sealKeyBackup,
   restoreSnapshot,
   requireCleanRestore,
   snapshotDigest,
@@ -275,4 +278,65 @@ test("the host reads a node's CKB key in FNN's plain and encrypted formats", asy
   await write(join(root, user, "ckb", "key"), Buffer.concat([Buffer.from([0]), salt, nonce, sealed]));
   assert.equal(await readSettlementKey(user, "password"), key.toString("hex"));
   await assert.rejects(() => readSettlementKey(user, "wrong"));
+});
+
+test("a sealed key copy opens to the same key files, only for its user and only with the backup key", async (context) => {
+  const dataRoot = await mkdtemp(join(tmpdir(), "keyway-key-copy-test-"));
+  context.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const other = "b".repeat(64);
+  const ckbKey = randomBytes(61);
+  const identity = randomBytes(32);
+  await mkdir(join(dataRoot, USER, "ckb"), { recursive: true });
+  await mkdir(join(dataRoot, USER, "fiber", "store"), { recursive: true });
+  await writeFile(join(dataRoot, USER, "ckb", "key"), ckbKey);
+  await writeFile(join(dataRoot, USER, "fiber", "sk"), identity);
+  await writeFile(join(dataRoot, USER, "fiber", "store", "channels"), "channel-state");
+  // A node folder with no key yet, and something that isn't a node folder.
+  await mkdir(join(dataRoot, other));
+  await mkdir(join(dataRoot, "not-a-user"));
+
+  const dataDir = join(dataRoot, USER);
+  const copy = await sealKeyBackup({ userId: USER, dataDir, encryptionKey: ENCRYPTION_KEY });
+  assert.ok(copy);
+  assert.match(copy.digest, /^[0-9a-f]{64}$/);
+  for (const secret of [ckbKey, identity]) {
+    assert.equal(copy.sealed.includes(secret.toString("base64")), false);
+    assert.equal(copy.sealed.includes(secret.toString("hex")), false);
+  }
+  const opened = openKeyBackup({ userId: USER, sealed: copy.sealed, encryptionKey: ENCRYPTION_KEY });
+  assert.deepEqual(Object.keys(opened), ["ckb/key", "fiber/sk"]);
+  assert.deepEqual(opened["ckb/key"], ckbKey);
+  assert.deepEqual(opened["fiber/sk"], identity);
+  assert.equal(JSON.stringify(Object.values(opened).map(String)).includes("channel-state"), false);
+
+  assert.throws(() => openKeyBackup({ userId: other, sealed: copy.sealed, encryptionKey: ENCRYPTION_KEY }));
+  assert.throws(() => openKeyBackup({ userId: USER, sealed: copy.sealed, encryptionKey: randomBytes(32) }));
+  const tampered = JSON.parse(copy.sealed);
+  const flipped = Buffer.from(tampered.data, "base64");
+  flipped[0] ^= 1;
+  tampered.data = flipped.toString("base64");
+  assert.throws(() => openKeyBackup({ userId: USER, sealed: JSON.stringify(tampered), encryptionKey: ENCRYPTION_KEY }));
+
+  // The digest names the keys: the same while they are, different once one changes, and not derivable without the key.
+  const again = await sealKeyBackup({ userId: USER, dataDir, encryptionKey: ENCRYPTION_KEY });
+  assert.equal(again?.digest, copy.digest);
+  assert.notEqual(again?.sealed, copy.sealed);
+  assert.notEqual((await sealKeyBackup({ userId: USER, dataDir, encryptionKey: randomBytes(32) }))?.digest, copy.digest);
+  assert.deepEqual(await listKeyBackups({ dataRoot, encryptionKey: ENCRYPTION_KEY }), { users: [{ userId: USER, digest: copy.digest }], unreadable: 0 });
+  assert.equal(await sealKeyBackup({ userId: other, dataDir: join(dataRoot, other), encryptionKey: ENCRYPTION_KEY }), undefined);
+
+  await writeFile(join(dataRoot, USER, "ckb", "key"), randomBytes(61));
+  const changed = await sealKeyBackup({ userId: USER, dataDir, encryptionKey: ENCRYPTION_KEY });
+  assert.notEqual(changed?.digest, copy.digest);
+
+  // Before Fiber has made its identity key, the copy holds the CKB key alone.
+  await rm(join(dataRoot, USER, "fiber", "sk"));
+  const early = await sealKeyBackup({ userId: USER, dataDir, encryptionKey: ENCRYPTION_KEY });
+  assert.deepEqual(Object.keys(openKeyBackup({ userId: USER, sealed: early!.sealed, encryptionKey: ENCRYPTION_KEY })), ["ckb/key"]);
+  assert.deepEqual(await listKeyBackups({ dataRoot: join(dataRoot, "missing"), encryptionKey: ENCRYPTION_KEY }), { users: [], unreadable: 0 });
+
+  // A node whose key can't be read is counted, and the others are still listed.
+  await mkdir(join(dataRoot, other, "ckb", "key"), { recursive: true });
+  const listed = await listKeyBackups({ dataRoot, encryptionKey: ENCRYPTION_KEY });
+  assert.deepEqual(listed, { users: [{ userId: USER, digest: early!.digest }], unreadable: 1 });
 });
