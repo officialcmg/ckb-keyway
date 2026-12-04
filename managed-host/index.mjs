@@ -1,10 +1,10 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 
@@ -56,10 +56,16 @@ const PROVISIONING = new Set(["node_info"]);
 const CHANNEL_SETUP = new Set(["connect_peer", "open_channel", "open_channel_with_external_funding", "submit_signed_funding_tx"]);
 // A node that may hold channels and isn't running is started again after 1s, then 2s, 4s, ... up to every minute.
 // The backoff starts over only once a restarted node has stayed up for RESTART_STABLE_MS.
+// Every node keeps its database on one disk, and a full disk stops all of them at once. A node's database grows to
+// about 100 MB, so no new node is created with less free space than this (KEYWAY_MANAGED_MIN_FREE_BYTES).
+const MIN_FREE_BYTES = 512 * 1024 * 1024;
+const DISK_CHECK_MS = 60_000;
 const RESTART_BASE_MS = 1_000;
 const RESTART_MAX_MS = 60_000;
 const RESTART_STABLE_MS = 60_000;
 const nodes = new Map();
+// Whether the last look at the disk found less free space than new nodes need.
+let diskLow = false;
 const starting = new Map();
 const operations = new Map();
 // Nodes that may hold channels but aren't running, with their pending retry; and each node's restart attempts.
@@ -100,6 +106,9 @@ async function main() {
     console.log(`[managed-host] listening on ${process.env.PORT ?? 8080}`);
   });
   void bootKnownNodes();
+  // So a disk running out of room shows in /readyz (and reaches the operator) before any node is refused.
+  void diskHasRoom().catch(logError);
+  setInterval(() => void diskHasRoom().catch(logError), DISK_CHECK_MS).unref();
   const stop = () => {
     server.close();
     void shutdown();
@@ -176,7 +185,7 @@ async function handleRequest(request, response) {
  * Counts only, as the API may show this to anyone.
  */
 export function readiness() {
-  return { status: offline.size === 0 && !booting ? "ready" : "degraded", nodes: nodes.size, maxNodes: maxNodes(), offline: offline.size };
+  return { status: offline.size === 0 && !booting && !diskLow ? "ready" : "degraded", nodes: nodes.size, maxNodes: maxNodes(), offline: offline.size, diskLow };
 }
 
 /**
@@ -415,6 +424,8 @@ async function ensureNode(userId, { provision = true } = {}) {
   const existing = current();
   if (existing) return existing;
   if (!provision && !(await fileExists(managedDataDir(userId)))) throw new Error("This account has no hosted Fiber node yet");
+  // Only a new node is refused for space: one that exists already has its database on the disk.
+  if (!(await fileExists(managedDataDir(userId))) && !(await diskHasRoom())) throw new RoomError("Managed node capacity is full");
   // Checked before any node is stopped to make room for one that can't start.
   try {
     await requireCleanRestore(managedDataDir(userId));
@@ -495,6 +506,23 @@ function hold(userId, node) {
 }
 
 class RoomError extends Error {}
+
+/** Whether the disk the nodes live on has room for one more, and notes the answer for `readiness`. */
+export async function diskHasRoom(directory = required("KEYWAY_MANAGED_DATA_DIR", "/fiber/users")) {
+  const configured = Number(process.env.KEYWAY_MANAGED_MIN_FREE_BYTES);
+  const floor = Number.isFinite(configured) && configured >= 0 && process.env.KEYWAY_MANAGED_MIN_FREE_BYTES !== "" ? configured : MIN_FREE_BYTES;
+  let disk;
+  // A host that has made no node yet has no data directory: the nearest folder above it is on the same disk.
+  for (let path = directory; !disk; path = dirname(path)) {
+    try {
+      disk = await statfs(path);
+    } catch (error) {
+      if (error?.code !== "ENOENT" || dirname(path) === path) throw error;
+    }
+  }
+  diskLow = Number(disk.bavail) * Number(disk.bsize) < floor;
+  return !diskLow;
+}
 
 /** Whether a user's node is handing signed funding to Fiber, or did so less than SUBMIT_PROTECTION_MS ago. */
 function submittingNow(userId) {
