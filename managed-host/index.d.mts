@@ -5,7 +5,8 @@ export function retireUser(userId: string): Promise<{ retired: boolean; database
 export function restoreUser(userId: string, name: string): Promise<{ restored: boolean; name: string; digest: string }>;
 export function bootKnownNodes(attempt?: number): Promise<void>;
 export function snapshotUser(userId: string): Promise<{ name: string; createdAt: string; bytes: number; digest: string }>;
-export function readiness(): { status: "ready" | "degraded"; nodes: number; maxNodes: number; offline: number };
+export function readiness(): { status: "ready" | "degraded"; nodes: number; maxNodes: number; offline: number; diskLow: boolean };
+export function diskHasRoom(directory?: string): Promise<boolean>;
 export function purgeRetiredUser(userId: string, roots?: { dataRoot?: string; backupRoot?: string; retiredRoot?: string }): Promise<{ purged: boolean; userId: string }>;
 export function authorizationMatches(header: string | undefined, token: string): boolean;
 export function createCkbKey(path: string): Promise<void>;

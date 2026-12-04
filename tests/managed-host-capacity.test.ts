@@ -328,6 +328,27 @@ test("a node still starting when the host shuts down stops with it", async (cont
   assert.deepEqual(running(), []);
 });
 
+test("with the disk nearly full no new node is created, existing nodes still start, and /readyz says so", async (context) => {
+  const { root, module, request, running, withChannels } = await host(context);
+  context.after(() => { delete process.env.KEYWAY_MANAGED_MIN_FREE_BYTES; });
+  // A is a node from before; B has none yet.
+  await withChannels(A, []);
+  process.env.KEYWAY_MANAGED_MIN_FREE_BYTES = String(Number.MAX_SAFE_INTEGER);
+  assert.equal(await request(B), 502);
+  assert.equal(await exists(join(root, "users", B)), false);
+  assert.deepEqual({ status: module.readiness().status, diskLow: module.readiness().diskLow }, { status: "degraded", diskLow: true });
+  assert.equal(await request(A), 200);
+  assert.deepEqual(running(), [A]);
+
+  // With room again, the new node is made and the host is ready.
+  process.env.KEYWAY_MANAGED_MIN_FREE_BYTES = "0";
+  assert.equal(await request(B), 200);
+  assert.deepEqual(running(), [A, B]);
+  assert.deepEqual({ status: module.readiness().status, diskLow: module.readiness().diskLow }, { status: "ready", diskLow: false });
+  // A host that has made no node yet has nothing to measure, and that is not a full disk.
+  assert.equal(await module.diskHasRoom(join(root, "missing")), true);
+});
+
 test("only connecting a hosted node creates one; no other call does", async (context) => {
   const { root, request, running } = await host(context);
   const others = ["list_channels", "list_peers", "graph_nodes", "get_invoice", "connect_peer", "open_channel_with_external_funding", "submit_signed_funding_tx"];
@@ -469,7 +490,7 @@ test("a node with channels that crashes is restarted until it runs, and /readyz 
   await rm(join(root, "users", F, "fail-start"));
   await until(async () => running().includes(F));
   assert.deepEqual(whileOffline, { status: "degraded", nodes: 0, maxNodes: 2, offline: 1 });
-  assert.deepEqual(module.readiness(), { status: "ready", nodes: 1, maxNodes: 2, offline: 0 });
+  assert.deepEqual(module.readiness(), { status: "ready", nodes: 1, maxNodes: 2, offline: 0, diskLow: false });
 });
 
 test("a node with channels that keeps crashing right after it starts is restarted with growing delays", async (context) => {
