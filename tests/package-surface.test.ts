@@ -207,3 +207,12 @@ test("the published package carries its own README, written for someone installi
   // Nothing about running KeyWay's own backend.
   assert.doesNotMatch(readme, /Postgres|Resend|Railway|Lit Chipotle|pack:sdk/i);
 });
+
+// The SDK declares zod because Fiber Pay's code, compiled into the SDK, imports it. A pin older than 4.6.6 would
+// hold every app on a release with a published advisory (GHSA-mrhx-c7xc-m3w5) that a plain install of Fiber Pay
+// would not get.
+test("the SDK's zod pin is a release without the known advisory", async () => {
+  const sdkPackage = JSON.parse(await readFile(new URL("../package.sdk.json", import.meta.url), "utf8"));
+  const [major, minor, patch] = String(sdkPackage.dependencies.zod).split(".").map(Number);
+  assert.ok(major === 4 && (minor > 6 || minor === 6 && patch >= 6), `zod ${sdkPackage.dependencies.zod}`);
+});

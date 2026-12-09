@@ -140,7 +140,7 @@ await fiber.closeChannel(channelId, { force: true });
 
 Closing consumes the channel's on-chain funding cell and settles the final channel allocation back into normal CKB cells. The `channel_outpoint` shown by diagnostics is that funding cell's unique CKB reference: the funding transaction hash plus its output index. It is the channel's on-chain anchor, not the channel ID or a balance.
 
-The consuming React application does not need Next.js or backend configuration. Applications use `KeyWayProvider` and never handle the session token. From 0.2.18 a new Vite or Next.js project needs no bundler alias and no `Suspense` boundary around the provider; for earlier versions see [Troubleshooting](https://docs.ckbkeyway.dev/troubleshooting).
+The consuming React application does not need Next.js or backend configuration. Applications use `KeyWayProvider` and never handle the session token. From 0.2.19 a new Vite or Next.js project needs no bundler alias and no `Suspense` boundary around the provider; for earlier versions see [Troubleshooting](https://docs.ckbkeyway.dev/troubleshooting).
 
 The developer console supports disabling applications, removing origins, setting OTP limits, viewing sanitized usage and checking API health. Its session scope is separate from SDK application sessions. Consumers need no authentication-provider credentials.
 
@@ -206,7 +206,7 @@ The production deployment also sends `Cross-Origin-Opener-Policy: same-origin` a
 ## Upstream foundations
 
 - `@nervosnetwork/fiber-js` `0.10.1` (installed as `keyway-fiber-runtime` and supplied through the explicit WASM factory; Fiber Pay's optional runtime peer still targets 0.9.x)
-- `@fiber-pay/sdk` `0.2.8` (from 0.2.18 its browser code is compiled into the SDK's own file, so an app's bundler never has to resolve Fiber Pay's optional `@nervosnetwork/fiber-js` import; the package is still installed for its types)
+- `@fiber-pay/sdk` `0.2.8` (from 0.2.19 its browser code is compiled into the SDK's own file, so an app's bundler never has to resolve Fiber Pay's optional `@nervosnetwork/fiber-js` import; the package is still installed for its types)
 - `@ckb-ccc/core` `1.16.1`
 - Better Auth `1.7.7` and Resend `6.32.1` (private backend only)
 - Lit Chipotle Actions pinned by IPFS CID (checked by the backend and allow-listed in the KeyWay Lit group)

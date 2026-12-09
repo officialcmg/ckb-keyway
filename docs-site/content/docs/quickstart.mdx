@@ -32,13 +32,13 @@ pnpm add @ckb-keyway/react
 yarn add @ckb-keyway/react
 ```
 
-These steps are for version 0.2.18 or newer, which needs no bundler configuration. An app on an earlier version needs two extra pieces of setup: see [Vite](/troubleshooting#vite-fiber-js) and [Next.js](/troubleshooting#next-random-uuid) in Troubleshooting.
+These steps are for version 0.2.19 or newer, which needs no bundler configuration. An app on an earlier version needs two extra pieces of setup: see [Vite](/troubleshooting#vite-fiber-js) and [Next.js](/troubleshooting#next-random-uuid) in Troubleshooting.
 
 ## 2. Register your application
 
 Open the [KeyWay developer console](https://ckbkeyway.dev/dashboard) and sign in with your email address; it sends you a six-digit code. Create an application and add every exact browser origin that will use it, then copy the public app ID.
 
-An origin is the scheme, host and port with no path: `http://localhost:3000` for a local Next.js app, `http://localhost:5173` for Vite, `https://app.example.com` in production. Add each one separately. The console's **Production** or **Development** choice is a label for your own reference; both work the same. A page on an origin you haven't added shows "Failed to fetch" when it tries to sign in.
+An origin is the scheme, host and port with no path: `http://localhost:3000` for a local Next.js app, `http://localhost:5173` for Vite's development server (and `http://localhost:4173` if you use `vite preview`), `https://app.example.com` in production. Add each one separately. The console's **Production** or **Development** choice is a label for your own reference; both work the same. A page on an origin you haven't added shows "Failed to fetch" when it tries to sign in.
 
 ## 3. Add the provider
 
@@ -93,7 +93,7 @@ export function Wallet() {
       <KeyWayLoginButton />
       {authenticated && account.status === "loading" ? <p>Loading wallet...</p> : null}
       {account.address ? <p>CKB address: {account.address}</p> : null}
-      {account.balance !== undefined ? <p>Balance: {(account.balance / 100_000_000n).toString()} CKB</p> : null}
+      {account.balance !== undefined ? <p>Balance: {(account.balance / BigInt(100_000_000)).toString()} CKB</p> : null}
       {fiber.status === "running" ? <p>Fiber node running</p> : null}
       {account.status === "ready" && fiber.status !== "running" ? (
         <button disabled={fiber.status === "starting"} onClick={() => void fiber.start().catch(() => undefined)}>
@@ -116,7 +116,7 @@ export default function Home() {
 }
 ```
 
-The balance line uses a `bigint` literal, which TypeScript accepts only when `"target"` in `tsconfig.json` is `ES2020` or later. `create-next-app` sets `ES2017`: change it, or the build reports "BigInt literals are not available when targeting lower than ES2020". The payment examples in these docs need the same.
+The payment examples in these docs use `bigint` literals such as `1000n`, which TypeScript accepts only when `"target"` in `tsconfig.json` is `ES2020` or later. `create-next-app` sets `ES2017`: change it before you use them, or the build reports "BigInt literals are not available when targeting lower than ES2020". If you change it after a build has already failed, delete the `.next` folder first, or Next.js repeats the same error from its cache.
 
 Login recovers the CKB account without starting Fiber. Calling `start()` from `useFiber()` starts the user's Fiber node, or connects to it when it's hosted; it does not fund a channel. Set `autoStartFiber` to start Fiber as soon as the user signs in, or use `KeyWayFiberButton`. The hosted node, the default, needs no cross-origin isolation headers.
 
