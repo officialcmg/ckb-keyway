@@ -10,8 +10,8 @@
     "test:auth:postgres": "node --import tsx --test tests/auth-postgres.test.ts tests/general-signing-postgres.test.ts tests/fiber-payments-postgres.test.ts tests/recovery-postgres.test.ts tests/legacy-sweep-postgres.test.ts tests/migrations-postgres.test.ts tests/watchtower-postgres.test.ts tests/node-backup-postgres.test.ts tests/pending-transactions-postgres.test.ts tests/send-limits-postgres.test.ts tests/otp-limits-postgres.test.ts tests/shared-resources-postgres.test.ts tests/database-reconnect-postgres.test.ts tests/database-lock-postgres.test.ts tests/idempotency-migration-postgres.test.ts tests/managed-key-backup-postgres.test.ts tests/node-kind-postgres.test.ts",
     "dev": "next dev",
     "build": "next build",
-    "build:sdk": "tsup src/sdk/react/index.ts --tsconfig tsconfig.sdk.json --format esm --dts --platform browser --external react --external react/jsx-runtime --env.KEYWAY_API_TARGET production --out-dir dist/react --clean",
-    "build:sdk:staging": "tsup src/sdk/react/index.ts --tsconfig tsconfig.sdk.json --format esm --dts --platform browser --external react --external react/jsx-runtime --env.KEYWAY_API_TARGET staging --out-dir dist/react-staging --clean",
+    "build:sdk": "tsup src/sdk/react/index.ts --config tsup.sdk.config.ts --tsconfig tsconfig.sdk.json --format esm --dts --platform browser --external react --external react/jsx-runtime --env.KEYWAY_API_TARGET production --out-dir dist/react --clean",
+    "build:sdk:staging": "tsup src/sdk/react/index.ts --config tsup.sdk.config.ts --tsconfig tsconfig.sdk.json --format esm --dts --platform browser --external react --external react/jsx-runtime --env.KEYWAY_API_TARGET staging --out-dir dist/react-staging --clean",
     "build:staging": "npm run build:sdk:staging && KEYWAY_STAGING_BUILD=1 next build",
     "build:api": "tsup --config tsup.api.config.ts",
     "migrate:production": "node dist/api/migrate-auth.js",
@@ -39,13 +39,15 @@
     "pg": "8.23.1",
     "postgres": "^3.4.9",
     "resend": "6.32.1",
-    "uqr": "0.1.2"
+    "uqr": "0.1.2",
+    "zod": "4.6.5"
   },
   "devDependencies": {
     "@types/node": "24.10.13",
     "@types/pg": "8.15.5",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
+    "esbuild": "0.28.1",
     "fake-indexeddb": "^6.2.5",
     "next": "^16.3.6",
     "react": "^19.2.7",
