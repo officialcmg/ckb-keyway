@@ -1,6 +1,6 @@
 {
   "name": "ckb-keyway",
-  "version": "0.2.19",
+  "version": "0.2.20",
   "description": "Email-authenticated CKB wallet and Fiber payment infrastructure",
   "private": true,
   "license": "MIT",
