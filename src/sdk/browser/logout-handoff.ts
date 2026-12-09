@@ -131,6 +131,16 @@ export function newTabId(): string {
 }
 
 /**
+ * A tab's ID, made the first time it is asked for and the same from then on. Creating the holder makes nothing
+ * random, so a component can create it while rendering: a prerender (Next.js with `cacheComponents`) stops the
+ * build at a random value made there.
+ */
+export function lazyTabId(): () => string {
+  let id: string | undefined;
+  return () => (id ??= newTabId());
+}
+
+/**
  * Makes this tab answer logouts started in other tabs of the same session (`scope`): `handle` runs this tab's
  * logout steps and throws if they fail. Holds the tab's lock until `release()` or a handled logout succeeds.
  */
