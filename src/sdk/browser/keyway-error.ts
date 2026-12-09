@@ -29,7 +29,10 @@ export class KeyWayError extends Error {
 
 export function toKeyWayError(value: unknown, fallback: KeyWayErrorCode = "UNKNOWN"): KeyWayError {
   if (value instanceof KeyWayError) return value;
-  const cause = value instanceof Error ? value : new Error(String(value));
+  // An error that crossed a boundary which drops its class (JSON, postMessage, a state store) arrives as a plain
+  // object: its `message` is still the message.
+  const plainMessage = (value as { message?: unknown } | null | undefined)?.message;
+  const cause = value instanceof Error ? value : new Error(typeof plainMessage === "string" ? plainMessage : String(value));
   const message = cause.message;
   const normalized = message.toLowerCase();
 

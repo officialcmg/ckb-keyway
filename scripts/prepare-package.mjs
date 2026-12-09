@@ -9,7 +9,8 @@ await rm(output, { recursive: true, force: true });
 await mkdir(new URL("dist/", output), { recursive: true });
 await Promise.all([
   cp(new URL("dist/react/", root), new URL("dist/react/", output), { recursive: true }),
-  cp(new URL("README.md", root), new URL("README.md", output)),
+  // The package has a README of its own: the repository's is about running KeyWay's backend.
+  cp(new URL("package.README.md", root), new URL("README.md", output)),
   cp(new URL("LICENSE", root), new URL("LICENSE", output)),
   writeFile(
     new URL("package.json", output),

@@ -191,3 +191,19 @@ test("the published SDK depends on exactly the versions this repository tests", 
   assert.equal(packageJson.dependencies["@ckb-ccc/core"], "1.16.1");
   assert.equal(packageJson.peerDependencies?.["@ckb-ccc/core"], undefined);
 });
+
+test("the published package carries its own README, written for someone installing the SDK", async () => {
+  const prepare = await readFile(new URL("../scripts/prepare-package.mjs", import.meta.url), "utf8");
+  assert.match(prepare, /cp\(new URL\("package\.README\.md", root\), new URL\("README\.md", output\)\)/);
+  assert.doesNotMatch(prepare, /new URL\("README\.md", root\)/);
+
+  const readme = await readFile(new URL("../package.README.md", import.meta.url), "utf8");
+  assert.match(readme, /^# @ckb-keyway\/react$/m);
+  assert.match(readme, /npm install @ckb-keyway\/react/);
+  // Every link works from the npm page: nothing relative to the repository.
+  const links = [...readme.matchAll(/\]\(([^)]+)\)/g)].map((match) => match[1]);
+  assert.ok(links.length > 0);
+  for (const link of links) assert.match(link, /^https:\/\//, link);
+  // Nothing about running KeyWay's own backend.
+  assert.doesNotMatch(readme, /Postgres|Resend|Railway|Lit Chipotle|pack:sdk/i);
+});

@@ -120,7 +120,7 @@ const created = await fiber.createInvoice({
 console.log(created.invoice_address);
 ```
 
-`currency` defaults to `Fibt`, Fiber's testnet currency. `expiry` is a hex string of seconds and defaults to 24 hours (`0x15180`). For a token invoice, add `udt_type_script`. Read an invoice's status with `getInvoice({ payment_hash })`, or decode one with `parseInvoice({ invoice })`.
+`currency` defaults to `Fibt`, Fiber's testnet currency. `expiry` is a hex string of seconds and defaults to 24 hours (`0x15180`). For a token invoice, add `udt_type_script`; token channels are [in preview](#open-a-token-channel). Read an invoice's status with `getInvoice({ payment_hash })`, or decode one with `parseInvoice({ invoice })`.
 
 ## Pay an invoice
 

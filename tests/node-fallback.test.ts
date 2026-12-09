@@ -46,6 +46,18 @@ test("the API's codes become KeyWayErrors an app can check", () => {
   for (const nothing of [null, undefined, "plain text", 7]) assert.equal(toKeyWayError(nothing).code, "UNKNOWN");
 });
 
+test("a plain object that carries a code and a message keeps both", () => {
+  // What an error looks like after it crossed a boundary that drops its class (JSON, postMessage, a state store).
+  const error = toKeyWayError({ code: "HOSTED_NODE_UNAVAILABLE", message: "Hosted Fiber nodes are full right now." });
+  assert.deepEqual([error.code, error.retryable, error.message], ["HOSTED_NODE_UNAVAILABLE", true, "Hosted Fiber nodes are full right now."]);
+  assert.equal(toKeyWayError({ code: "NODE_RUNS_IN_BROWSER", message: "This account's Fiber node runs in the browser." }).message, "This account's Fiber node runs in the browser.");
+  // The message is read for the failures that are told apart by their text, too.
+  assert.equal(toKeyWayError({ message: "Failed to build route" }).code, "NO_ROUTE");
+  // Only a string is a message; anything else is described as before.
+  assert.equal(toKeyWayError({ code: "HOSTED_NODE_UNAVAILABLE", message: 7 }).message, "[object Object]");
+  assert.equal(toKeyWayError({ code: "HOSTED_NODE_UNAVAILABLE" }).code, "HOSTED_NODE_UNAVAILABLE");
+});
+
 test("a start is what the app asked for while that works", async () => {
   for (const requested of ["hosted", "browser"] as const) {
     for (const fallback of [undefined, "browser"] as const) {
