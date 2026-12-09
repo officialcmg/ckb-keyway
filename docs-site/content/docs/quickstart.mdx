@@ -32,6 +32,8 @@ pnpm add @ckb-keyway/react
 yarn add @ckb-keyway/react
 ```
 
+These steps are for version 0.2.18 or newer, which needs no bundler configuration. An app on an earlier version needs two extra pieces of setup: see [Vite](/troubleshooting#vite-fiber-js) and [Next.js](/troubleshooting#next-random-uuid) in Troubleshooting.
+
 ## 2. Register your application
 
 Open the [KeyWay developer console](https://ckbkeyway.dev/dashboard) and sign in with your email address; it sends you a six-digit code. Create an application and add every exact browser origin that will use it, then copy the public app ID.
@@ -57,25 +59,20 @@ export function Providers({ children }: { children: React.ReactNode }) {
 ```
 
 ```tsx title="app/layout.tsx"
-import { Suspense } from "react";
 import { Providers } from "./providers";
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <body>
-        <Suspense fallback={null}>
-          <Providers>{children}</Providers>
-        </Suspense>
+        <Providers>{children}</Providers>
       </body>
     </html>
   );
 }
 ```
 
-<Callout type="warn" title="Keep the Suspense boundary in new Next.js projects">
-  `create-next-app` now turns on `cacheComponents` in `next.config.ts`. The provider creates a random ID in the browser, and without a `Suspense` boundary around it `next build` stops with "Next.js encountered the unstable value `crypto.randomUUID()` in a Client Component".
-</Callout>
+The provider needs no `Suspense` boundary around it, including in new `create-next-app` projects, which turn on `cacheComponents` in `next.config.ts`.
 
 ## 4. Add login and wallet state
 
@@ -152,17 +149,7 @@ createRoot(document.getElementById("root")!).render(
 );
 ```
 
-Vite's development server also needs one alias, or the page stays blank with "Failed to resolve import `@nervosnetwork/fiber-js`" in the terminal:
-
-```ts title="vite.config.ts"
-import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
-
-export default defineConfig({
-  plugins: [react()],
-  resolve: { alias: { "@nervosnetwork/fiber-js": "keyway-fiber-runtime" } },
-});
-```
+`vite.config.ts` stays as `npm create vite` wrote it.
 
 ## Optional browser node
 
