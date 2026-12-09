@@ -25,8 +25,8 @@ When KeyWay starts, it connects to public testnet relays. Relay connections prov
 ## On-chain and Fiber balances
 
 - **On-chain balance** is the sum of live CKB cells controlled by the account's lock script.
-- **Fiber balance** is the sum of `canSend` across ready channels, per asset: CKB channels and token channels are counted separately.
-- Opening a channel moves funds from ordinary cells into a channel funding cell. A token channel also locks some CKB as a reserve.
+- **Fiber balance** is the sum of `canSend` across ready channels, per asset: CKB channels and token channels ([in preview](/fiber-payments#open-a-token-channel)) are counted separately.
+- Opening a channel moves funds from ordinary cells into a channel funding cell. A token channel (in preview) also locks some CKB as a reserve.
 - Fiber payments update channel states off-chain rather than broadcasting one CKB transaction per payment.
 
 ## Routed payments
