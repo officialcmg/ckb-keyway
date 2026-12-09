@@ -1,6 +1,77 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { builtinModules } from "node:module";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { build } from "esbuild";
+
+type PackageJson = {
+  name?: string;
+  version?: string;
+  dependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+};
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+
+/** Builds the SDK with the `build:sdk` command (without type declarations) into a folder of its own under dist/. */
+async function buildSdk(): Promise<{ file: string; remove(): Promise<void> }> {
+  const repositoryPackage = JSON.parse(await readFile(join(ROOT, "package.json"), "utf8"));
+  const [command, ...args] = (repositoryPackage.scripts["build:sdk"] as string).split(/\s+/);
+  assert.equal(command, "tsup");
+  const outDirAt = args.indexOf("--out-dir");
+  assert.ok(outDirAt >= 0 && args.includes("--dts"));
+  await mkdir(join(ROOT, "dist"), { recursive: true });
+  const outDir = await mkdtemp(join(ROOT, "dist", "package-surface-"));
+  args[outDirAt + 1] = relative(ROOT, outDir);
+  await promisify(execFile)(process.execPath, [join(ROOT, "node_modules/tsup/dist/cli-default.js"), ...args.filter((arg) => arg !== "--dts"), "--silent"], { cwd: ROOT });
+  return { file: join(outDir, "index.js"), remove: () => rm(outDir, { recursive: true, force: true }) };
+}
+
+/** The package a file belongs to: the nearest package.json above it that has a name. */
+async function packageOwning(file: string): Promise<{ dir: string; json: PackageJson } | undefined> {
+  for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
+    const json = await readFile(join(dir, "package.json"), "utf8").then((text) => JSON.parse(text) as PackageJson, () => undefined);
+    if (json?.name) return { dir, json };
+  }
+  return undefined;
+}
+
+const packageNameOf = (specifier: string) => specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+
+/**
+ * Follows every import from the built SDK file through node_modules, the way an app's bundler does. Returns the
+ * imports of a package that the importing package doesn't install (neither a dependency nor a required peer of
+ * it), and the files reached. Node's own modules don't count: bundlers leave them out of a browser build.
+ */
+async function followImports(entry: string, sdkPackage: PackageJson): Promise<{ notInstalled: string[]; files: string[] }> {
+  const notInstalled = new Set<string>();
+  const nodeModules = new Set(builtinModules);
+  const result = await build({
+    entryPoints: [entry], bundle: true, write: false, format: "esm", platform: "browser", logLevel: "silent", metafile: true, absWorkingDir: ROOT,
+    plugins: [{
+      name: "installed-with-the-importer",
+      setup(esbuild) {
+        esbuild.onResolve({ filter: /^[^./]/ }, async (args) => {
+          if (args.kind === "entry-point" || args.path.startsWith("node:") || nodeModules.has(args.path)) return undefined;
+          const from = args.importer === entry ? sdkPackage : (await packageOwning(args.importer))?.json;
+          const installed = new Set([
+            from?.name,
+            ...Object.keys(from?.dependencies ?? {}),
+            ...Object.keys(from?.peerDependencies ?? {}).filter((peer) => !from?.peerDependenciesMeta?.[peer]?.optional),
+          ]);
+          if (!installed.has(packageNameOf(args.path))) notInstalled.add(`${from?.name ?? args.importer} imports "${args.path}"`);
+          return undefined;
+        });
+      },
+    }],
+  });
+  return { notInstalled: [...notInstalled].sort(), files: Object.keys(result.metafile.inputs) };
+}
 
 test("publishes only the React SDK entrypoint", async () => {
   const repositoryPackage = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
@@ -18,6 +89,36 @@ test("publishes only the React SDK entrypoint", async () => {
   assert.equal(JSON.stringify(packageJson).includes("dist/server"), false);
   assert.match(repositoryPackage.scripts["build:sdk"], /--external react(?:\s|$)/);
   assert.match(repositoryPackage.scripts["build:sdk"], /--external react\/jsx-runtime(?:\s|$)/);
+});
+
+// A new app installs only what each package declares. @fiber-pay/sdk's own file imports "@nervosnetwork/fiber-js",
+// an optional peer nothing installs (KeyWay installs that runtime as keyway-fiber-runtime), and Vite's development
+// server then served a blank page with "Failed to resolve import" until the app added an alias for it.
+test("an app's bundler can resolve every import of the built SDK from a plain install", async () => {
+  const sdkPackage = JSON.parse(await readFile(join(ROOT, "package.sdk.json"), "utf8")) as PackageJson;
+  const built = await buildSdk();
+  try {
+    const { notInstalled, files } = await followImports(built.file, sdkPackage);
+    assert.deepEqual(notInstalled, []);
+
+    // The browser node's runtime is reached under one name only, and it is the pinned Fiber release.
+    const runtimes = new Map<string, PackageJson>();
+    for (const file of files.filter((path) => /fiber-(js|runtime)/.test(path))) {
+      const owner = await packageOwning(join(ROOT, file));
+      if (owner?.json.name === "@nervosnetwork/fiber-js") runtimes.set(relative(ROOT, owner.dir), owner.json);
+    }
+    assert.deepEqual([...runtimes.keys()], ["node_modules/keyway-fiber-runtime"]);
+    assert.equal(sdkPackage.dependencies?.["keyway-fiber-runtime"], `npm:@nervosnetwork/fiber-js@${runtimes.get("node_modules/keyway-fiber-runtime")?.version}`);
+
+    // One file, with one place that loads the runtime. No import is marked for a bundler to skip: Vite serves such
+    // an import as written, and it then resolves only where a package manager happened to put the package.
+    assert.deepEqual(await readdir(dirname(built.file)), ["index.js"]);
+    const source = await readFile(built.file, "utf8");
+    assert.equal(source.match(/\bimport\(\s*"keyway-fiber-runtime"\s*\)/g)?.length, 1);
+    assert.doesNotMatch(source, /@vite-ignore|webpackIgnore/);
+  } finally {
+    await built.remove();
+  }
 });
 
 test("exports only the public SDK from one entrypoint", async () => {

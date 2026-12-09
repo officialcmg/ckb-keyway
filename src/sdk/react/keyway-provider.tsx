@@ -28,7 +28,7 @@ import {
 } from "../browser/connect-managed-keyway";
 import { bootstrapKeyWay, type PublicWallet } from "../browser/bootstrap";
 import { createStoppedNodes, recoverFailedLogout } from "../browser/node-migration";
-import { handOffLogout, logsOutBrowserNode, newTabId, refuseWhileFiberRuns, serveLogoutHandoff, startUnlessLoggingOut, whileLoggingOut, type HandledLogout } from "../browser/logout-handoff";
+import { handOffLogout, lazyTabId, logsOutBrowserNode, refuseWhileFiberRuns, serveLogoutHandoff, startUnlessLoggingOut, whileLoggingOut, type HandledLogout } from "../browser/logout-handoff";
 import type { ApproveFiberChannelOpen, FiberChannelOpenPreview } from "../browser/remote-ckb-signer";
 import type { ApproveFiberPayment } from "../browser/fiber-payment";
 import { loginCodeUsedUp, type EmailCodeReason, type RequestEmailCode } from "../browser/email-code";
@@ -286,8 +286,9 @@ export function KeyWayProvider({
   // Stopped nodes may still be sending channel updates to KeyWay's watchtower: a logout delivers them first.
   const [stoppedNodes] = useState(() => createStoppedNodes<KeyWayConnection["keyway"]>());
   // From this tab's first connect until a logout, a logout started in another tab of the session is handed here
-  // first (logout-handoff.ts), so it can't end the session before this tab's nodes have logged out.
-  const [tabId] = useState(newTabId);
+  // first (logout-handoff.ts), so it can't end the session before this tab's nodes have logged out. The tab's ID
+  // is made at its first use (a connect or a logout) and kept: nothing random is made while rendering.
+  const [tabId] = useState(lazyTabId);
   const handoffRef = useRef<{ release(): void } | undefined>(undefined);
   const handoffHandlerRef = useRef<() => Promise<HandledLogout>>(async () => ({ nodeLoggedOut: false }));
   /** Logouts in progress here (this tab's own, or one handed from another tab). */
@@ -369,7 +370,7 @@ export function KeyWayProvider({
   async function connect() {
     if (isJoyIdHelperWindow()) throw new Error("The JoyID window doesn't run Fiber");
     if (!authToken) throw new Error("Log in before connecting KeyWay");
-    if (user) handoffRef.current ??= serveLogoutHandoff({ scope: handoffScope(appId, user.id), tabId, handle: () => handoffHandlerRef.current() });
+    if (user) handoffRef.current ??= serveLogoutHandoff({ scope: handoffScope(appId, user.id), tabId: tabId(), handle: () => handoffHandlerRef.current() });
     const run = ++runRef.current;
     setStatus("connecting");
     setError(undefined);
@@ -537,7 +538,7 @@ export function KeyWayProvider({
         // Another tab of this session may run Fiber: it logs out there first, or this logout fails. One that closed
         // in the middle of an earlier handoff keeps failing logouts until a node has logged out in this browser again
         // (this one's, if it is a browser node: it just stopped, delivered and backed up; a hosted one doesn't count).
-        if (user) await handOffLogout({ scope: handoffScope(appId, user.id), tabId, nodeLoggedOutHere });
+        if (user) await handOffLogout({ scope: handoffScope(appId, user.id), tabId: tabId(), nodeLoggedOutHere });
         if (wallet) await refuseWhileFiberRuns(wallet.litPkpId);
         if (token) await api.logout(token);
         clearStoredSession(appId);

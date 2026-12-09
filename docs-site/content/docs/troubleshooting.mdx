@@ -10,6 +10,45 @@ The sign-in dialog shows "Failed to fetch", and the browser console reports a CO
 
 Open the [KeyWay developer console](https://ckbkeyway.dev/dashboard) and register the exact origin, including scheme and port. Confirm that the provider uses that application's public `appId`. This is KeyWay application configuration; no authentication-provider dashboard access is needed.
 
+## Vite shows a blank page and "Failed to resolve import `@nervosnetwork/fiber-js`" [#vite-fiber-js]
+
+Fixed from `@ckb-keyway/react` 0.2.18: update the package. An alias for that name in `vite.config.ts` is no longer needed, and an app that still has one keeps working.
+
+On 0.2.17 or earlier, Vite's development server stops at a package that one of the SDK's dependencies names but never loads. Point the name at the Fiber runtime KeyWay installs:
+
+```ts title="vite.config.ts"
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: { alias: { "@nervosnetwork/fiber-js": "keyway-fiber-runtime" } },
+});
+```
+
+## `next build` stops at "unstable value `crypto.randomUUID()` in a Client Component" [#next-random-uuid]
+
+Fixed from `@ckb-keyway/react` 0.2.18: update the package. A `Suspense` boundary around the provider is no longer needed, and an app that still has one keeps working.
+
+On 0.2.17 or earlier, a Next.js app with `cacheComponents` on in `next.config.ts` (new `create-next-app` projects turn it on) has to wrap the provider in `Suspense`:
+
+```tsx title="app/layout.tsx"
+import { Suspense } from "react";
+import { Providers } from "./providers";
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body>
+        <Suspense fallback={null}>
+          <Providers>{children}</Providers>
+        </Suspense>
+      </body>
+    </html>
+  );
+}
+```
+
 ## `SharedArrayBuffer` or WASM startup fails
 
 Check that the page sends:
