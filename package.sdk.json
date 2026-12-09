@@ -35,7 +35,8 @@
     "@noble/curves": "2.0.1",
     "@noble/hashes": "2.0.1",
     "cbor-x": "1.6.5",
-    "keyway-fiber-runtime": "npm:@nervosnetwork/fiber-js@0.10.1"
+    "keyway-fiber-runtime": "npm:@nervosnetwork/fiber-js@0.10.1",
+    "zod": "4.6.5"
   },
   "peerDependencies": {
     "react": ">=18.2.0"
