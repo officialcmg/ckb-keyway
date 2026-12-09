@@ -32,7 +32,7 @@ pnpm add @ckb-keyway/react
 yarn add @ckb-keyway/react
 ```
 
-These steps are for version 0.2.19 or newer, which needs no bundler configuration. An app on an earlier version needs two extra pieces of setup: see [Vite](/troubleshooting#vite-fiber-js) and [Next.js](/troubleshooting#next-random-uuid) in Troubleshooting.
+These steps are for version 0.2.20 or newer. If you installed 0.2.19, update: see [Version 0.2.19](/troubleshooting#version-0219) in Troubleshooting. A Next.js app on 0.2.17 or earlier needs one extra piece of setup: see [Next.js](/troubleshooting#next-random-uuid).
 
 ## 2. Register your application
 
@@ -149,7 +149,17 @@ createRoot(document.getElementById("root")!).render(
 );
 ```
 
-`vite.config.ts` stays as `npm create vite` wrote it.
+Vite's development server also needs one alias, or the page stays blank with "Failed to resolve import `@nervosnetwork/fiber-js`" in the terminal:
+
+```ts title="vite.config.ts"
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: { alias: { "@nervosnetwork/fiber-js": "keyway-fiber-runtime" } },
+});
+```
 
 ## Optional browser node
 

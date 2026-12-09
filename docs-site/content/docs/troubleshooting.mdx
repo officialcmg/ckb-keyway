@@ -12,9 +12,7 @@ Open the [KeyWay developer console](https://ckbkeyway.dev/dashboard) and registe
 
 ## Vite shows a blank page and "Failed to resolve import `@nervosnetwork/fiber-js`" [#vite-fiber-js]
 
-Fixed from `@ckb-keyway/react` 0.2.19: update the package. An alias for that name in `vite.config.ts` is no longer needed, and an app that still has one keeps working.
-
-On 0.2.17 or earlier, Vite's development server stops at a package that one of the SDK's dependencies names but never loads. Point the name at the Fiber runtime KeyWay installs:
+Vite's development server stops at a package that one of the SDK's dependencies names but never loads. Point the name at the Fiber runtime KeyWay installs:
 
 ```ts title="vite.config.ts"
 import { defineConfig } from "vite";
@@ -25,6 +23,14 @@ export default defineConfig({
   resolve: { alias: { "@nervosnetwork/fiber-js": "keyway-fiber-runtime" } },
 });
 ```
+
+Version 0.2.19 alone did not need the alias. Keeping it there does no harm.
+
+## Version 0.2.19 [#version-0219]
+
+Update to 0.2.20 or newer, and add the Vite alias above if you use Vite.
+
+0.2.19 packaged the SDK differently so that Vite needed no alias. With that packaging, a Fiber node running in the browser (`fiberNode="browser"`) could come back from a move to another device unable to reach its channel peer or find a payment route. Hosted nodes, the default, were not affected. The channel stays open with its funds in it. 0.2.20 is packaged like 0.2.17 again and keeps everything else from 0.2.19.
 
 ## `next build` stops at "unstable value `crypto.randomUUID()` in a Client Component" [#next-random-uuid]
 
