@@ -278,3 +278,98 @@ test("a hosted channel's funding pays at least CKB's minimum fee rate", async ()
   await open();
   assert.deepEqual(opened, ["0x3e8", undefined]);
 });
+
+test("only the host's 'no node can be made for this user' answer is named; other failures pass through untouched", async () => {
+  const { HostedNodeUnavailableError, hostedNodeFailure } = await import("../src/server/managed-node.ts");
+  const named = hostedNodeFailure(new Error("HTTP error: 507 Insufficient Storage"));
+  assert.ok(named instanceof HostedNodeUnavailableError);
+  assert.equal((named as InstanceType<typeof HostedNodeUnavailableError>).code, "HOSTED_NODE_UNAVAILABLE");
+  // A node that exists but can't run, a failed call and a lost connection keep their own errors: the payment flow
+  // reads those to tell a payment that was never sent from one whose outcome is unknown.
+  for (const message of ["HTTP error: 503 Service Unavailable", "HTTP error: 502 Bad Gateway", "HTTP error: 5070", "fetch failed"]) {
+    const error = new Error(message);
+    assert.equal(hostedNodeFailure(error), error);
+  }
+  assert.equal(hostedNodeFailure("HTTP error: 507 Insufficient Storage"), "HTTP error: 507 Insufficient Storage");
+});
+
+test("over HTTP, the host's 507 reaches the caller as the named error and its 503 as an ordinary failure", async (t) => {
+  const { createServer } = await import("node:http");
+  const { createHash } = await import("node:crypto");
+  const { HostedNodeUnavailableError, managedNodeRequest } = await import("../src/server/managed-node.ts");
+  const [refused, busy] = [crypto.randomUUID(), crypto.randomUUID()];
+  const hostUser = (userId: string) => createHash("sha256").update(userId).digest("hex");
+  // The host as it answers a refusal: a status and a JSON body, never a JSON-RPC response.
+  const server = createServer((request, response) => {
+    const status = request.url === `/users/${hostUser(refused)}` ? 507 : 503;
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: "Managed node capacity is full" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const before = { url: process.env.KEYWAY_MANAGED_FIBER_HOST_URL, token: process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN };
+  process.env.KEYWAY_MANAGED_FIBER_HOST_URL = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
+  process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN = "test-host-token";
+  t.after(() => {
+    server.close();
+    if (before.url === undefined) delete process.env.KEYWAY_MANAGED_FIBER_HOST_URL; else process.env.KEYWAY_MANAGED_FIBER_HOST_URL = before.url;
+    if (before.token === undefined) delete process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN; else process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN = before.token;
+  });
+
+  await assert.rejects(managedNodeRequest(refused, { operation: "status" }), (error) => error instanceof HostedNodeUnavailableError);
+  await assert.rejects(managedNodeRequest(busy, { operation: "status" }), (error) =>
+    !(error instanceof HostedNodeUnavailableError) && error instanceof Error && /HTTP error: 503/.test(error.message));
+});
+
+test("only connecting can create a hosted node, so only that is refused for a user whose node runs in the browser", async () => {
+  const { startsHostedNode } = await import("../src/server/managed-node.ts");
+  assert.equal(startsHostedNode({ operation: "status" }), true);
+  assert.equal(startsHostedNode({ operation: "call", method: "nodeInfo" }), true);
+  for (const body of [{ operation: "call", method: "listChannels" }, { operation: "list-channels" }, { operation: "pay" }, { operation: "open-channel" }, { operation: "use-browser-node" }, {}]) {
+    assert.equal(startsHostedNode(body), false, JSON.stringify(body));
+  }
+});
+
+test("asking the host to keep a user off hosted nodes: its answer, an older host, and a host that fails", async (t) => {
+  const { createServer } = await import("node:http");
+  const { createHash } = await import("node:crypto");
+  const { declineHostedNode, HostedNodeUnavailableError } = await import("../src/server/managed-node.ts");
+  const hostUser = (userId: string) => createHash("sha256").update(userId).digest("hex");
+  const [fresh, hosted, olderHost, failing, garbled] = Array.from({ length: 5 }, () => crypto.randomUUID());
+  const seen: Array<{ method?: string; authorization?: string }> = [];
+  const server = createServer((request, response) => {
+    seen.push({ method: request.method, authorization: request.headers.authorization });
+    const answer = (status: number, body: unknown) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(body)); };
+    if (request.url === `/users/${hostUser(fresh)}/decline`) return answer(200, { declined: true });
+    if (request.url === `/users/${hostUser(hosted)}/decline`) return answer(200, { declined: false });
+    if (request.url === `/users/${hostUser(olderHost)}/decline`) return answer(404, { error: "Not found" });
+    if (request.url === `/users/${hostUser(garbled)}/decline`) return answer(200, {});
+    return answer(502, { error: "Managed node failed" });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const before = { url: process.env.KEYWAY_MANAGED_FIBER_HOST_URL, token: process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN };
+  process.env.KEYWAY_MANAGED_FIBER_HOST_URL = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
+  process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN = "test-host-token";
+  t.after(() => {
+    server.close();
+    if (before.url === undefined) delete process.env.KEYWAY_MANAGED_FIBER_HOST_URL; else process.env.KEYWAY_MANAGED_FIBER_HOST_URL = before.url;
+    if (before.token === undefined) delete process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN; else process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN = before.token;
+  });
+
+  assert.equal(await declineHostedNode(fresh), true);
+  assert.deepEqual(seen[0], { method: "POST", authorization: "Bearer test-host-token" });
+  // A user with a dedicated node outside the shared host has a hosted node: the host isn't even asked.
+  const nodesBefore = process.env.KEYWAY_MANAGED_FIBER_NODES;
+  process.env.KEYWAY_MANAGED_FIBER_NODES = JSON.stringify({ [fresh]: "https://dedicated.example/" });
+  const asked = seen.length;
+  try {
+    assert.equal(await declineHostedNode(fresh), false);
+    assert.equal(seen.length, asked);
+  } finally {
+    if (nodesBefore === undefined) delete process.env.KEYWAY_MANAGED_FIBER_NODES; else process.env.KEYWAY_MANAGED_FIBER_NODES = nodesBefore;
+  }
+  assert.equal(await declineHostedNode(hosted), false);
+  // A host from before it could do this can't keep the user off a hosted node, so the user isn't sent anywhere.
+  await assert.rejects(declineHostedNode(olderHost), (error) => error instanceof HostedNodeUnavailableError);
+  await assert.rejects(declineHostedNode(failing), /unavailable \(502\)/);
+  await assert.rejects(declineHostedNode(garbled), /gave no answer/);
+});

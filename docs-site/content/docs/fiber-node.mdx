@@ -118,6 +118,26 @@ Users can set a daily amount per asset, in CKB and in each token. Once what leav
 
 In browser mode, `listPayments` lists the payments sent from this device through the SDK, because browser nodes keep no payment history of their own.
 
+## When no hosted node is available
+
+A hosted node is made the first time a user starts Fiber, and it is theirs from then on. Hosted capacity is limited, so a user who has no node yet can be refused one.
+
+A user who already has a hosted node never gets this error and is never moved. Their node can still fail to start while the servers are busy; that is an ordinary failure to retry, not `HOSTED_NODE_UNAVAILABLE`.
+
+For the refused user, `useFiber().start()` rejects, and `useFiber().error` holds a `KeyWayError` with the code `HOSTED_NODE_UNAVAILABLE`. It is retryable: capacity can free up.
+
+To give that user a node anyway, set `fiberNodeFallback="browser"` on the provider:
+
+```tsx
+<KeyWayProvider appId="keyway_..." fiberNode="hosted" fiberNodeFallback="browser">
+```
+
+- The user's node then runs in the page, exactly as with `fiberNode="browser"`. The page must be cross-origin isolated (see the [quickstart](/quickstart#optional-browser-node)); on a page that isn't, the start still fails with `HOSTED_NODE_UNAVAILABLE`.
+- The choice is made once, and KeyWay's servers keep it. A hosted node and a browser node are separate nodes with their own channels, so a user sent to a browser node starts there on every later start and every device, even when hosted nodes have room again, and even if the app later drops `fiberNodeFallback`.
+- A user who already has a hosted node is never moved to a browser node.
+- `useFiber().fiberNode` reports the kind of node in use.
+- If such a user opens a page that isn't cross-origin isolated, the start fails with the code `NODE_RUNS_IN_BROWSER`. Keep the headers once you have turned the fallback on.
+
 ## Key custody
 
 - **Hosted node.** The node runs on KeyWay's servers, which hold that node's Fiber key, its CKB key and its channel state.
@@ -159,6 +179,8 @@ try {
 | Code | Meaning |
 | --- | --- |
 | `UNSUPPORTED_METHOD` | The method isn't available through KeyWay. |
+| `HOSTED_NODE_UNAVAILABLE` | A user with no hosted node asked for one and none could be made. See [When no hosted node is available](#when-no-hosted-node-is-available). |
+| `NODE_RUNS_IN_BROWSER` | This user's node runs in the browser, and this page isn't cross-origin isolated, so it can't start there. |
 | `NO_ROUTE`, `INSUFFICIENT_ROUTE_LIQUIDITY` | No route can carry this payment right now. |
 | `FEE_LIMIT_EXCEEDED` | The best route costs more than `max_fee_amount` or `max_fee_rate`. |
 | `INVOICE_EXPIRED`, `SELF_PAYMENT` | The invoice has expired, or belongs to the same user. |

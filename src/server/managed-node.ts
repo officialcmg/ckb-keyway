@@ -248,8 +248,71 @@ function managedNodeClient(userId: string): ManagedNodeClient {
       ? process.env.KEYWAY_MANAGED_FIBER_RPC_TOKEN
       : process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN,
   });
+  // Every method goes through `call`, so this is where the host's refusal of a new user is recognised.
+  const call = client.call.bind(client);
+  client.call = (async (...args: Parameters<typeof call>) => {
+    try {
+      return await call(...args);
+    } catch (error) {
+      throw hostedNodeFailure(error);
+    }
+  }) as typeof client.call;
   clients.set(userId, client);
   return client;
+}
+
+/** A user who has no hosted node asked for one, and the host can't make it: it is full, or its disk is. */
+export class HostedNodeUnavailableError extends Error {
+  readonly code = "HOSTED_NODE_UNAVAILABLE";
+  constructor() {
+    super("Hosted Fiber nodes are full right now. Try again later, or use a browser node.");
+    this.name = "HostedNodeUnavailableError";
+  }
+}
+
+/** This user's Fiber node runs in the browser, so they have no hosted node and are never given one. */
+export class NodeRunsInBrowserError extends Error {
+  readonly code = "NODE_RUNS_IN_BROWSER";
+  constructor() {
+    super("This account's Fiber node runs in the browser.");
+    this.name = "NodeRunsInBrowserError";
+  }
+}
+
+/** Whether a hosted-node request is one that can create the user's node: only connecting does (the host's rule). */
+export function startsHostedNode(body: Record<string, unknown>): boolean {
+  return body.operation === "status" || body.operation === "call" && body.method === "nodeInfo";
+}
+
+/**
+ * Has the host record that this user's node runs in the browser, so it never makes them a hosted one. False when
+ * the user has a hosted node already: they stay a hosted user. The host decides this in the same queue as the
+ * requests that create nodes, so a node being made for the user on another device is never crossed.
+ */
+export async function declineHostedNode(userId: string): Promise<boolean> {
+  // A user with a node of their own outside the shared host has a hosted node, though the host knows nothing of it.
+  if (managedNodeAssignments(false).has(userId)) return false;
+  const hostUser = createHash("sha256").update(userId).digest("hex");
+  const response = await fetch(new URL(`/users/${hostUser}/decline`, managedHostUrl()), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${requiredEnv("KEYWAY_MANAGED_FIBER_HOST_TOKEN")}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  // A host from before it could do this can't keep the user off a hosted node, so there is no falling back.
+  if (response.status === 404) throw new HostedNodeUnavailableError();
+  if (!response.ok) throw new Error(`Managed Fiber host is unavailable (${response.status})`);
+  const { declined } = await response.json() as { declined?: unknown };
+  if (typeof declined !== "boolean") throw new Error("Managed Fiber host gave no answer");
+  return declined;
+}
+
+/**
+ * The host answers 507 only when a user with no node can't be given one. Nothing has reached a node then, so the
+ * failure is named. Every other failure is passed on as it is: the payment flow reads those to tell a payment
+ * that was never sent from one whose outcome is unknown.
+ */
+export function hostedNodeFailure(error: unknown): unknown {
+  return error instanceof Error && /^HTTP error: 507\b/.test(error.message) ? new HostedNodeUnavailableError() : error;
 }
 
 function managedHostUrl(): string {
