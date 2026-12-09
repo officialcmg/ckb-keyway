@@ -12,7 +12,7 @@ Open the [KeyWay developer console](https://ckbkeyway.dev/dashboard) and registe
 
 ## Vite shows a blank page and "Failed to resolve import `@nervosnetwork/fiber-js`" [#vite-fiber-js]
 
-Fixed from `@ckb-keyway/react` 0.2.18: update the package. An alias for that name in `vite.config.ts` is no longer needed, and an app that still has one keeps working.
+Fixed from `@ckb-keyway/react` 0.2.19: update the package. An alias for that name in `vite.config.ts` is no longer needed, and an app that still has one keeps working.
 
 On 0.2.17 or earlier, Vite's development server stops at a package that one of the SDK's dependencies names but never loads. Point the name at the Fiber runtime KeyWay installs:
 
@@ -28,7 +28,7 @@ export default defineConfig({
 
 ## `next build` stops at "unstable value `crypto.randomUUID()` in a Client Component" [#next-random-uuid]
 
-Fixed from `@ckb-keyway/react` 0.2.18: update the package. A `Suspense` boundary around the provider is no longer needed, and an app that still has one keeps working.
+Fixed from `@ckb-keyway/react` 0.2.19: update the package. A `Suspense` boundary around the provider is no longer needed, and an app that still has one keeps working.
 
 On 0.2.17 or earlier, a Next.js app with `cacheComponents` on in `next.config.ts` (new `create-next-app` projects turn it on) has to wrap the provider in `Suspense`:
 
@@ -80,6 +80,12 @@ With a browser node, another browser still holds the Fiber lease, or the previou
 ## `Hosted Fiber nodes are full right now` or `HOSTED_NODE_UNAVAILABLE`
 
 A user who has no hosted node asked for one, and KeyWay couldn't make it. A user who already has a hosted node never gets this error; if their node fails to start, that is an ordinary failure to retry. Try again later, or set `fiberNodeFallback="browser"` on the provider so that user gets a browser node instead. See [When no hosted node is available](/fiber-node#when-no-hosted-node-is-available).
+
+## `npm audit` reports vulnerabilities after installing
+
+Installing the SDK adds advisories to `npm audit`. They are in packages the SDK's dependencies bring in: `ws` (through `ethers`, used by `@ckb-ccc/core`), an older `zod` (through `@joyid/common`) and `elliptic` (through `@joyid/ckb`).
+
+Do not run `npm audit fix --force`. It offers to install `@ckb-keyway/react@0.2.6`, a much older version, and your app would stop working with these docs.
 
 ## A payment has no route
 
