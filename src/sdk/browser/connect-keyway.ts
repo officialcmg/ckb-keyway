@@ -6,6 +6,7 @@ import type { ApproveFiberPayment } from "./fiber-payment";
 import type { RequestEmailCode } from "./email-code";
 import type { FiberActionApprovals } from "./fiber-actions";
 import { connectTestnetPeers } from "./testnet-peers";
+import { reconnectChannelPeers } from "./channel-peers";
 import { KeyWayApiClient } from "./api-client";
 
 export type ConnectedKeyWay = {
@@ -76,7 +77,17 @@ export async function connectKeyWay(options: {
   try {
     const node = await keyway.start();
     stage("connecting_peer");
-    const peers = await connectTestnetPeers(keyway);
+    let peers = await connectTestnetPeers(keyway);
+    // A node that starts with channels needs their peers back before it can pay, be paid or close.
+    const startedReconnect = Date.now();
+    const channelPeers = await reconnectChannelPeers(keyway).catch((error) => {
+      console.warn("[keyway] could not redial the peers of this node's channels; Fiber will keep trying", error);
+      return undefined;
+    });
+    if (channelPeers?.missing.length) {
+      console.info("[keyway] redialed channel peers at start", { missing: channelPeers.missing.length, reconnected: channelPeers.reconnected.length, ms: Date.now() - startedReconnect });
+      peers = (await keyway.listPeers()).peers;
+    }
     stage("synchronizing");
     const connection = {
       mode: "browser" as const,

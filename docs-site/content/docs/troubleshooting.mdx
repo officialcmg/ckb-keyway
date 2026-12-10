@@ -95,6 +95,7 @@ The public graph did not contain a route with enough outbound liquidity for the 
 - Confirm both sender and receiver have ready public channels.
 - Allow a newly opened channel time to propagate through gossip.
 - Keep browser nodes online while testing; hosted nodes stay online after logout.
+- With a browser node on 0.2.19 or earlier, a payment right after a page reload or a move to another device can find no route for a minute or more: the node started without reconnecting to its channel's peer. Update to 0.2.20, which reconnects when the node starts.
 - Check the route first with `estimatePayment()`, which returns a typed error such as `NO_ROUTE` or `INSUFFICIENT_ROUTE_LIQUIDITY`.
 
 ## CKB balance updates slowly

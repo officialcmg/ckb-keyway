@@ -97,6 +97,50 @@ export async function connectCandidates(
   return [];
 }
 
+type ReconnectClient = {
+  connectPeer(params: ConnectPeerParams): Promise<unknown>;
+  listPeers(): Promise<ListPeersResult>;
+  listChannels(params?: { include_closed?: boolean }): Promise<{ channels: Array<{ pubkey: string; state: { state_name: string } }> }>;
+};
+
+/**
+ * Dials the peers of the node's own channels that aren't connected, and waits a short while for them.
+ *
+ * A node that starts with channels (after a reload, or on a new device once its state is restored) can only use a
+ * channel while that channel's peer is connected. Starting connects it to the network's relays, not to those
+ * peers, and Fiber's own redial of saved peers can take minutes: until then payments find no route and a close
+ * reports the peer offline. An official peer is dialed at its known address; any other by its key, at a secure
+ * WebSocket address it announces. Failures are left to Fiber's redial: this never stops a start.
+ */
+export async function reconnectChannelPeers(
+  client: ReconnectClient,
+  options: { timeoutMs?: number; intervalMs?: number; seedPeers?: readonly ChannelPeer[] } = {},
+): Promise<{ missing: string[]; reconnected: string[] }> {
+  const { channels } = await client.listChannels({ include_closed: false });
+  const wanted = [...new Set(channels
+    .filter((channel) => channel.state.state_name.toUpperCase() !== "CLOSED")
+    .map((channel) => normalizeFiberPubkey(channel.pubkey)))];
+  const connectedNow = async () => new Set((await client.listPeers()).peers.map(({ pubkey }) => normalizeFiberPubkey(pubkey)));
+  let connected = await connectedNow();
+  const missing = wanted.filter((pubkey) => !connected.has(pubkey));
+  if (missing.length === 0) return { missing, reconnected: [] };
+
+  const seeds = new Map((options.seedPeers ?? TESTNET_CHANNEL_PEERS).map((peer) => [normalizeFiberPubkey(peer.pubkey), peer]));
+  await Promise.allSettled(missing.flatMap((pubkey) => {
+    const seed = seeds.get(pubkey);
+    return seed
+      ? seed.addresses.map((address) => client.connectPeer({ address, save: true }))
+      : [client.connectPeer({ pubkey: pubkey as ConnectPeerParams["pubkey"], addr_type: "wss", save: true } as ConnectPeerParams)];
+  }));
+  const deadline = Date.now() + (options.timeoutMs ?? 10_000);
+  for (;;) {
+    connected = await connectedNow();
+    const reconnected = missing.filter((pubkey) => connected.has(pubkey));
+    if (reconnected.length === missing.length || Date.now() >= deadline) return { missing, reconnected };
+    await delay(options.intervalMs ?? 500);
+  }
+}
+
 function eligibleGraphPeers(nodes: GraphNodesResult["nodes"]): ChannelPeer[] {
   return nodes
     .filter((node) => node.addresses.some(isBrowserAddress))
