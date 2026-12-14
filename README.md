@@ -193,7 +193,7 @@ The production deployment also sends `Cross-Origin-Opener-Policy: same-origin` a
 
 ## Current limitations
 
-- Testnet only (Fiber currency `Fibt`). CKB channels have been run end to end in both node modes. Token channels (xUDT, including RUSD) are in preview: they have not been run end to end, and a node in the browser does not reclaim tokens after a force close yet. Swaps, merchant checkout, and mainnet are out of scope.
+- Testnet only (Fiber currency `Fibt`). CKB channels have been run end to end in both node modes. Token channels (xUDT, including RUSD) are in preview: they have not been run end to end, and how they are handled after a force close has only been tested off-chain. Swaps, merchant checkout, and mainnet are out of scope.
 - Cross-device Fiber state migration currently requires explicit logout. A crash, lost device, force-closed tab, or interrupted browser cannot create a fresh checkpoint, so background snapshots still need an upstream-safe database flush boundary.
 - Channel balances and channel shutdown are available through `useFiber()`. The reference wallet renders both sides of each channel and can close one after an explicit confirmation; a cooperative close settles the latest balance back on CKB.
 - The backend is trusted to authorize Lit operations, including Lit releasing a browser node's Fiber key to the signed-in user. It never sees that key: Lit creates it and seals it to a one-time browser key, and the backend only relays ciphertext. It holds hosted nodes' keys.

@@ -80,7 +80,7 @@ export function createManagedKeyWay(options: {
       return options.approveFiberChannelOpen({
         ...preview,
         ...(opening?.peer ? { peer: opening.peer } : {}),
-        ...(opening?.withReserve ? { feeReserveCkb: ccc.fixedPointToString(FEE_RESERVE) } : {}),
+        ...(opening?.withReserve ? { feeReserveCkb: ccc.fixedPointToString(opening.reserve ?? FEE_RESERVE) } : {}),
       });
     },
     undefined,
@@ -166,7 +166,9 @@ export function createManagedKeyWay(options: {
   }
   async function openFundedChannelNow(opening: ChannelOpening, params: KeyWayFundingParams) {
     opening.peer = params.pubkey;
-    opening.withReserve = await feeReserve.needed();
+    // A token channel's claim needs more CKB on the node's key than a CKB channel's (fee-reserve.ts).
+    opening.reserve = params.funding_udt_type_script ? await feeReserve.tokenShortfall() : await feeReserve.needed() ? FEE_RESERVE : 0n;
+    opening.withReserve = opening.reserve > 0n;
     const funding = await resolveExternalFunding(undefined);
     opening.request = { fundingAmount: BigInt(params.funding_amount), udtTypeScript: params.funding_udt_type_script, shutdownScript: funding.shutdownScript };
     const result = await openFundingFlow({
@@ -180,7 +182,7 @@ export function createManagedKeyWay(options: {
       },
       signFundingTx: funding.signFundingTx,
     }, (channelId) => api.managedNode(options.authToken, { operation: "cancel-channel-opening", channelId }, crypto.randomUUID()));
-    const feeReserveTxHash = opening.withReserve ? await feeReserve.send(result.fundingTxHash) : undefined;
+    const feeReserveTxHash = opening.withReserve ? await feeReserve.send(result.fundingTxHash, opening.reserve) : undefined;
     return { ...result, ...(feeReserveTxHash ? { feeReserveTxHash } : {}) };
   }
 

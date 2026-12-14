@@ -113,7 +113,7 @@ A backup reaches only what sits at the account's address. These are outside its 
 
 - **Fiber channel balances.** Funds in an open channel belong to the channel until it closes.
 - **Force-close settlements.** A force-closed channel pays out to the Fiber node's own key (KeyWay's for hosted nodes); KeyWay moves it to the account afterwards.
-- **The fee reserve**, 62 CKB kept on the node's key while any channel might need settling.
+- **The fee reserve**, 62 CKB kept on the node's key while any channel might need settling (204 CKB while a token channel is open).
 - **The AdminList's 165 CKB**, which only the Lit key can unlock.
 - Cells the rescue page doesn't move: Nervos DAO deposits, NFTs and other contracts' cells, cells with data, and tokens whose type script needs extensions to move. The page lists them.
 

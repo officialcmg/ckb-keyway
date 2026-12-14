@@ -55,6 +55,8 @@ export function refuseFundingBeyondRequest(preview: { amountCkb: string; token?:
 export type ChannelOpening = {
   peer?: string;
   withReserve: boolean;
+  /** The CKB the reserve sends when `withReserve`: more for a token channel's than for a CKB channel's. */
+  reserve?: bigint;
   request?: FundingRequest;
   /** The caller's progress callback, told when the preview is shown and once it is approved. */
   progress?: (stage: "confirming" | "signing") => void;

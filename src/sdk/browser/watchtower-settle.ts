@@ -1,6 +1,7 @@
 import * as ccc from "@ckb-ccc/core";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { MIN_PLAIN_CELL, addTokenCellDeps, isMovableToken, tokenAmountOf } from "./settlement-sweep";
 import type { SettlementDataJson, SettlementTlcJson, WatchedChannel } from "./watchtower-store";
 
 /**
@@ -10,6 +11,11 @@ import type { SettlementDataJson, SettlementTlcJson, WatchedChannel } from "./wa
  * build has no watchtower (see watchtower-bridge.ts), so the page does this with the data the node handed it,
  * including the payment preimages. As in Fiber, the claim pays to the node's own CKB key (the settlement key),
  * which also pays the fee from its reserve cell; the settlement sweep then moves it to the user.
+ *
+ * A token channel's commitment cell carries the token: the lock then counts the cell's token amount where it counts
+ * capacity for a CKB channel, and the CKB in the cell is the two sides' reserves. A claim pays its tokens into a
+ * token cell on the node's key and leaves the rest in a successor cell that keeps the token (`build_settlement_tx`'s
+ * token branch; commitment-lock `auth()`).
  */
 
 /** Fiber's commitment lock and the cells its code needs, per network (Fiber 0.9.1's config/<network>/config.yml). */
@@ -150,8 +156,13 @@ export type ClaimPlan = {
   preimage?: ccc.Hex;
   /** The key the commitment lock checks for this unlock: the settlement key, or the TLC's own key. */
   signingKey: ccc.Hex;
-  /** Capacity left in a successor commitment cell for the peer, or undefined when the claim empties the cell. */
-  successor?: { capacity: bigint; args: ccc.Hex };
+  /**
+   * What stays in a successor commitment cell for the peer, or undefined when the claim empties the cell. `tokens`
+   * is set for a token channel: the token amount the successor keeps.
+   */
+  successor?: { capacity: bigint; args: ccc.Hex; tokens?: bigint };
+  /** For a token channel: the tokens this claim pays out (0 when it only frees CKB). */
+  tokens?: bigint;
   /** The input `since`: the delay this unlock waits for on the first settlement, else 0. */
   since: bigint;
   /** For a TLC claimed after its expiry: the absolute timestamp `since` the fee inputs carry (the TLC's expiry). */
@@ -268,7 +279,8 @@ type ClaimChannel = Pick<WatchedChannel, "channelFeatures" | "localSettlementKey
  */
 export function planClaim(options: {
   channel: ClaimChannel;
-  cell: { capacity: bigint; args: ccc.HexLike };
+  /** `token`: set for a token channel's cell, with the token amount in its data. */
+  cell: { capacity: bigint; args: ccc.HexLike; token?: { amount: bigint; type: ccc.ScriptLike } };
   previousWitness?: Uint8Array;
   /** Preimages the node handed the watchtower, by full payment hash. */
   preimages?: ReadonlyMap<string, string>;
@@ -300,7 +312,11 @@ export function planClaim(options: {
     if (!state) return { skip: "could not read the previous settlement witness" };
   }
   const current = state;
-  const occupied = (successorArgs: ccc.Hex) => ccc.fixedPointFrom(8 + 32 + 1 + ccc.bytesFrom(successorArgs).length);
+  // What the lock counts: the cell's tokens for a token channel, its capacity for a CKB channel.
+  const token = cell.token;
+  const held = token ? token.amount : cell.capacity;
+  const tokenBytes = token ? 32 + 1 + ccc.bytesFrom(ccc.Script.from(token.type).args).length + 16 : 0;
+  const occupied = (successorArgs: ccc.Hex) => ccc.fixedPointFrom(8 + 32 + 1 + ccc.bytesFrom(successorArgs).length + tokenBytes);
   const successorFor = (unlockType: number) => {
     const after = applyUnlocks({ ...current, unlocks: [{ type: unlockType, withPreimage: false }] })!;
     return { after, args: ccc.hexFrom(concat(args.prefix, blake160(encodeWitnessState(after)), new Uint8Array(args.channelFeatures ? [1, args.channelFeatures] : [1]))) };
@@ -321,7 +337,7 @@ export function planClaim(options: {
   // that hasn't expired yet doesn't hold the user's share back.
   if (base && otherSettled) {
     if (!delayPassed(since)) return { skip: "waiting for the commitment delay" };
-    return { claim: base };
+    return { claim: token ? { ...base, tokens: held } : base };
   }
 
   // Pending TLCs, most urgent first.
@@ -340,10 +356,14 @@ export function planClaim(options: {
   ];
   for (const tlc of claimable) {
     const { args: successorArgs } = successorFor(tlc.index);
-    const left = cell.capacity - tlc.amount;
+    const left = held - tlc.amount;
     // The lock requires the rest to stay in a successor cell, which must be able to exist.
-    if (left < 0n || (left > 0n && left < occupied(successorArgs))) continue;
+    if (left < 0n || (!token && left > 0n && left < occupied(successorArgs))) continue;
     const preimage = preimageOf(tlc);
+    // A token channel's successor keeps the cell's whole capacity (the lock compares the two) and the tokens left,
+    // none included, as Fiber's does; the payment's tokens go to a cell of their own.
+    const successor = token ? { successor: { capacity: cell.capacity, args: successorArgs, tokens: left } }
+      : left > 0n ? { successor: { capacity: left, args: successorArgs } } : {};
     return {
       claim: {
         witnessState: encodeWitnessState(current),
@@ -352,7 +372,8 @@ export function planClaim(options: {
         signingKey: tlc.ours!.key,
         since: preimage ? preimageSince : expirySince,
         ...(preimage ? {} : { feeSince: tlc.expirySince }),
-        ...(left > 0n ? { successor: { capacity: left, args: successorArgs } } : {}),
+        ...successor,
+        ...(token ? { tokens: tlc.amount } : {}),
       },
     };
   }
@@ -394,7 +415,20 @@ export function planClaim(options: {
   // although it may be one the user is owed back; waiting costs time, and once the peer settles its own share the
   // claim above takes the whole cell. The price: while the peer leaves its share unclaimed, the user's waits too.
   if (unclassifiedTlcs) return { skip: `waiting for the peer to settle its share first: ${UNCLASSIFIED}` };
-  if (mine === 0n) return { skip: heldTlcs ? `the user has no share in this channel; ${HELD}` : "the user has no share in this channel" };
+  const NO_SHARE = heldTlcs ? `the user has no share in this channel; ${HELD}` : "the user has no share in this channel";
+  if (token) {
+    // Settling first on a token channel: the user's tokens, and the CKB the cell holds beyond what its successor
+    // needs to exist (Fiber's `build_settlement_tx` leaves the successor at its occupied capacity). That CKB is
+    // there to take even when the user holds none of the channel's tokens.
+    const { args: successorArgs } = successorFor(base.unlockType);
+    const successorCapacity = occupied(successorArgs);
+    if (held < mine) return { skip: "the commitment cell holds less than the user's share" };
+    if (cell.capacity < successorCapacity) return { skip: "the peer's remaining part is too small for a commitment cell" };
+    if (mine === 0n && cell.capacity === successorCapacity) return { skip: NO_SHARE };
+    if (!delayPassed(since)) return { skip: "waiting for the commitment delay" };
+    return { claim: { ...base, tokens: mine, successor: { capacity: successorCapacity, args: successorArgs, tokens: held - mine } } };
+  }
+  if (mine === 0n) return { skip: NO_SHARE };
   if (!delayPassed(since)) return { skip: "waiting for the commitment delay" };
   const { args: successorArgs } = successorFor(base.unlockType);
   const left = cell.capacity - mine;
@@ -433,6 +467,17 @@ export async function commitmentLockCellDeps(client: ccc.Client, network: "testn
 }
 
 type ChannelRef = { channelId: string; fundingOutPoint: ccc.OutPointLike };
+
+/** A token's type script as Fiber's RPC gives it (`funding_udt_type_script`), or undefined for a CKB channel. */
+function fiberScript(value: unknown): ccc.Script | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const script = value as { code_hash?: unknown; hash_type?: unknown; args?: unknown; codeHash?: unknown; hashType?: unknown };
+  try {
+    return ccc.Script.from({ codeHash: (script.code_hash ?? script.codeHash) as ccc.HexLike, hashType: (script.hash_type ?? script.hashType) as ccc.HashTypeLike, args: (script.args ?? "0x") as ccc.HexLike });
+  } catch {
+    return undefined;
+  }
+}
 
 /** The transaction that spent `outPoint`, found through the indexer by the cell's lock. */
 async function spentBy(client: ccc.Client, outPoint: ccc.OutPoint, lock: ccc.Script): Promise<ccc.Transaction | undefined> {
@@ -480,8 +525,9 @@ export type SettleFailure = Error & {
    * its fee with. That is how a channel stands whose fee reserve has already been returned when a reorganization
    * deeper than FINAL_DEPTH undoes the transaction that finished it.
    */
-  noFeeCell?: { address: string };
+  noFeeCell?: { address: string; /** Set for a token claim: the CKB its token cell needs, which the key doesn't hold. */ tokenCellCkb?: string };
 };
+
 
 /**
  * Statuses after which the channel needs nothing more from the watchtower: nothing is left under its commitment
@@ -571,7 +617,7 @@ type FundingFate =
 /** Where a force-closed channel's commitment cell has gone, followed through every settlement since. */
 type CommitmentFate =
   /** The commitment cell (the commitment's own output, or a settlement's successor) that is live now. */
-  | { live: { cell: ccc.OutPoint; output: ccc.CellOutput; previousWitness?: Uint8Array } }
+  | { live: { cell: ccc.OutPoint; output: ccc.CellOutput; outputData: ccc.Hex; previousWitness?: Uint8Array } }
   /** Nothing is left under the commitment lock: this transaction spent the last cell and left no successor. */
   | { settledBy: ccc.Hex }
   /** It can't be followed to its end right now: the status to report. */
@@ -598,9 +644,10 @@ async function commitmentFate(client: ccc.Client, network: "testnet" | "mainnet"
   const prefix = ccc.bytesFrom(commitmentTx.outputs[0].lock.args).slice(0, 36);
   let cell = ccc.OutPoint.from({ txHash: commitmentTx.hash(), index: 0 });
   let output = commitmentTx.outputs[0];
+  let outputData = commitmentTx.outputsData[0] ?? "0x";
   let previousWitness: Uint8Array | undefined;
   for (let step = 0; step < 300; step++) {
-    if (await client.getCellLive(cell, false)) return { live: { cell, output, ...(previousWitness ? { previousWitness } : {}) } };
+    if (await client.getCellLive(cell, false)) return { live: { cell, output, outputData, ...(previousWitness ? { previousWitness } : {}) } };
     const next = await spentBy(client, cell, output.lock);
     if (!next) return { status: "commitment cell spent; settlement not indexed yet" };
     const inputIndex = next.inputs.findIndex((input) => input.previousOutput.eq(cell));
@@ -613,6 +660,7 @@ async function commitmentFate(client: ccc.Client, network: "testnet" | "mainnet"
     previousWitness = witness.slice(16);
     cell = ccc.OutPoint.from({ txHash: next.hash(), index: 0 });
     output = successor;
+    outputData = next.outputsData[0] ?? "0x";
   }
   return { status: "too many settlements to follow in one pass" };
 }
@@ -674,10 +722,15 @@ async function settle(options: SettleOptions, seen: { closingTx?: ccc.Hex; claim
   const fate = await commitmentFate(client, options.network, commitmentTx);
   // Nothing left under the commitment lock: that is read off the chain alone, whatever the channel carried.
   if ("settledBy" in fate) return result("settled", undefined, fate.settledBy);
-  // A token channel's close is seen and followed (reads only), but its claim is not built here.
-  if (channel.fundingUdtTypeScript || commitmentTx.outputs[0].type) return result("token channels are not settled by the in-page watchtower");
   if (!("live" in fate)) return result(fate.status);
-  const { cell, output, previousWitness } = fate.live;
+  const { cell, output, outputData, previousWitness } = fate.live;
+  // A token channel: the cell carries the channel's token, and only a token KeyWay can move is claimed here. Any
+  // other close is seen and followed (reads only).
+  const expected = fiberScript(channel.fundingUdtTypeScript);
+  if (Boolean(output.type) !== Boolean(expected) || (output.type && expected && !output.type.eq(expected))) return result("the commitment cell's asset does not match the channel's");
+  const tokens = output.type ? tokenAmountOf(outputData) : undefined;
+  if (output.type && (tokens === undefined || !(await isMovableToken(client, output.type)))) return result("token channels in this token are not settled by the in-page watchtower");
+  const token = output.type && tokens !== undefined ? { amount: tokens, type: output.type } : undefined;
 
   // The first settlement waits for (a share of) the commitment's delay, counted in epochs from its block.
   let delayPassed: ((since: bigint) => boolean) | undefined;
@@ -704,7 +757,7 @@ async function settle(options: SettleOptions, seen: { closingTx?: ccc.Hex; claim
   const hasTlcs = [channel.localSettlement, channel.remoteSettlement, channel.pendingRemoteSettlement].some((data) => data?.tlcs.length);
   const now = options.now ?? (hasTlcs ? await medianTime(client) : undefined) ?? Date.now();
   const decision = planClaim({
-    channel, cell: { capacity: output.capacity, args: output.lock.args }, previousWitness, preimages, now, delayPassed,
+    channel, cell: { capacity: output.capacity, args: output.lock.args, ...(token ? { token } : {}) }, previousWitness, preimages, now, delayPassed,
   });
   // A status that ends the watch rests on the transaction that created the cell it was read from.
   if ("skip" in decision) return result(decision.skip, undefined, cell.txHash, true);
@@ -716,16 +769,29 @@ async function settle(options: SettleOptions, seen: { closingTx?: ccc.Hex; claim
   const unlock = plan.preimage
     ? concat(new Uint8Array([plan.unlockType, 1]), new Uint8Array(65), ccc.bytesFrom(plan.preimage))
     : concat(new Uint8Array([plan.unlockType, 0]), new Uint8Array(65));
+  const amountData = (amount: bigint) => ccc.hexFrom(ccc.numLeToBytes(amount, 16));
+  // A token claim: the successor keeps the token (output 0, as the lock requires), the claimed tokens go into a
+  // token cell on the node's key at just what it occupies, and the CKB the commitment cell frees beyond that joins
+  // the key's plain CKB in the last output, which also takes the fee. That last output starts at a cell's minimum:
+  // what the freed CKB doesn't cover of it and of the token cell comes from the key's own cells.
+  const payout = token && (plan.tokens ?? 0n) > 0n ? ccc.CellOutput.from({ capacity: 0n, lock: nodeLock, type: token.type }) : undefined;
+  if (payout) payout.capacity = ccc.fixedPointFrom(payout.occupiedSize + 16);
   const tx = ccc.Transaction.from({
     cellDeps: await commitmentLockCellDeps(client, options.network),
     inputs: [{ previousOutput: cell, since: plan.since }],
     outputs: [
-      ...(plan.successor ? [{ capacity: plan.successor.capacity, lock: { ...output.lock, args: plan.successor.args } }] : []),
-      { capacity: output.capacity - (plan.successor?.capacity ?? 0n), lock: nodeLock },
+      ...(plan.successor ? [{ capacity: plan.successor.capacity, lock: { ...output.lock, args: plan.successor.args }, ...(token ? { type: token.type } : {}) }] : []),
+      ...(payout ? [payout] : []),
+      { capacity: token ? MIN_PLAIN_CELL : output.capacity - (plan.successor?.capacity ?? 0n), lock: nodeLock },
     ],
-    outputsData: plan.successor ? ["0x", "0x"] : ["0x"],
+    outputsData: [
+      ...(plan.successor ? [token ? amountData(plan.successor.tokens ?? 0n) : "0x"] : []),
+      ...(payout ? [amountData(plan.tokens!)] : []),
+      "0x",
+    ],
     witnesses: [ccc.hexFrom(concat(XUDT_COMPATIBLE_WITNESS, new Uint8Array([1]), plan.witnessState, unlock))],
   });
+  if (token) await addTokenCellDeps(client, tx, [{ cellOutput: { type: ccc.Script.from(token.type) } }]);
   await tx.addCellDepsOfKnownScripts(client, ccc.KnownScript.Secp256k1Blake160);
   // As Fiber does, the node's own key adds at least one plain cell (its fee reserve) and pays the fee.
   try {
@@ -741,7 +807,17 @@ async function settle(options: SettleOptions, seen: { closingTx?: ccc.Hex; claim
     failure.noFeeCell = { address };
     throw failure;
   }
-  await tx.completeFeeChangeToOutput(signer, tx.outputs.length - 1, 1000);
+  try {
+    await tx.completeFeeChangeToOutput(signer, tx.outputs.length - 1, 1000);
+  } catch (cause) {
+    // A token claim that needs more CKB than the node's key holds (the token cell it pays into, see
+    // settlement-sweep.ts TOKEN_CLAIM_CELL): like a missing fee cell, it lasts until the key is sent more.
+    if (!token || !(cause instanceof ccc.ErrorTransactionInsufficientCapacity)) throw cause;
+    const address = ccc.Address.fromScript(nodeLock, client).toString();
+    const failure: SettleFailure = new Error(`The node's key (${address}) holds too little CKB for this token claim: the token cell it pays into needs ${ccc.fixedPointToString(payout?.capacity ?? 0n)} CKB`, { cause });
+    failure.noFeeCell = { address, tokenCellCkb: ccc.fixedPointToString(payout?.capacity ?? 0n) };
+    throw failure;
+  }
   // A TLC claimed after its expiry: the lock reads the expiry off an input's absolute timestamp `since`, which the
   // node's own fee inputs carry (as in Fiber). Setting it changes no size, so the fee stands.
   if (plan.feeSince !== undefined) for (const input of tx.inputs.slice(1)) input.since = plan.feeSince;

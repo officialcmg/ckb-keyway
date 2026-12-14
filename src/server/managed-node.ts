@@ -15,7 +15,7 @@ import { approveFiberParams, FIBER_METHODS, fundingFeeRate, freeFiberParams, pay
 import { pinPublicPeerAddress } from "./peer-address.ts";
 import * as ccc from "@ckb-ccc/core";
 import { JsonRpcTransformers } from "@ckb-ccc/core/advanced";
-import { channelFinished, FEE_RESERVE, needsFeeReserve, sweepSettlement } from "../sdk/browser/settlement-sweep.ts";
+import { channelFinished, feeReserveFor, needsFeeReserve, sweepSettlement } from "../sdk/browser/settlement-sweep.ts";
 
 type ManagedNodeClient = Pick<
   FiberRpcClient,
@@ -205,7 +205,7 @@ export function sweepHostedSettlement(userId: string, destination: () => Promise
     const { key } = await response.json() as { key?: string };
     if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key)) return;
     const { channels } = await managedNodeClient(userId).listChannels({ include_closed: true });
-    const keep = needsFeeReserve(channels as never) ? FEE_RESERVE : 0n;
+    const keep = needsFeeReserve(channels as never) ? feeReserveFor(channels as never) : 0n;
     const to = await destination();
     const hash = await sweepSettlement(new ccc.ClientPublicTestnet(), `0x${key}`, { codeHash: to.code_hash, hashType: to.hash_type, args: to.args }, keep);
     if (hash) console.info("[keyway] swept a hosted node's settlement funds to the user", { tx: hash });

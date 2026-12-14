@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, writeFile, readFile, appendFile } from "node:fs/promises";
+import * as ccc from "@ckb-ccc/core";
 import { build } from "esbuild";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -11,6 +12,16 @@ const productionUi = process.env.PRODUCTION_UI === "1";
 const verifyPayments = process.env.VERIFY_PAYMENTS === "1";
 const verifyChannels = verifyPayments && process.env.ONLY_CKB_SEND !== "1";
 let verifyWrongCode = process.env.VERIFY_WRONG_CONFIRMATION_CODE === "1";
+// VERIFY_TOKEN=rusd adds a RUSD channel per account, RUSD payments both ways, and an on-chain RUSD send. The RUSD
+// comes from a testnet-only holder key (KEYWAY_TEST_TOKEN_KEY), which gets back what the run doesn't spend.
+const verifyToken = verifyChannels && process.env.VERIFY_TOKEN === "rusd";
+const tokenKey = process.env.KEYWAY_TEST_TOKEN_KEY;
+if (verifyToken && !/^0x[0-9a-f]{64}$/i.test(tokenKey ?? "")) throw new Error("VERIFY_TOKEN=rusd needs KEYWAY_TEST_TOKEN_KEY, a testnet key that holds RUSD");
+/** RUSD on CKB testnet, in Fiber's RPC shape; 8 decimals. Its contract cell is found by type ID. */
+const RUSD = { code_hash: "0x1142755a044bf2ee358cba9f2da187ce928c91cd4dc8692ded0337efa677d21a", hash_type: "type", args: "0x878fcc6f1f08d48e87bb1c3b3d5083f23f8a39c5d5c764f253b55b998526439b" };
+const RUSD_TYPE = { codeHash: RUSD.code_hash, hashType: RUSD.hash_type, args: RUSD.args };
+const RUSD_CONTRACT = { codeHash: "0x00000000000000000000000000000000000000000000000000545950455f4944", hashType: "type", args: "0x97d30b723c0b2c66e9cb8d4d0df4ab5d7222cbb00d4a9a2055ce2e5d7f0d8b0f" };
+const RUSD_UNIT = 100_000_000n;
 const appId = process.env.KEYWAY_TEST_APP_ID;
 if (!appId) throw new Error("KEYWAY_TEST_APP_ID must identify a registered disposable-test application");
 const bundle = await build({ entryPoints: ["tests/fixtures/react-sdk.tsx"], bundle: true, write: false, platform: "browser", format: "iife", jsx: "automatic", define: { "process.env.KEYWAY_API_TARGET": '"production"', "process.env.NODE_ENV": '"development"' } });
@@ -208,6 +219,144 @@ async function closeTransaction(page, outpoint) {
     await page.waitForTimeout(2000);
   }
   throw new Error("Cooperative close not yet found on chain");
+}
+const chain = new ccc.ClientPublicTestnet();
+/** The RUSD an address holds on-chain, in its smallest unit. */
+async function rusdOf(address) {
+  const lock = (await ccc.Address.fromString(address, chain)).script;
+  let total = 0n;
+  for await (const cell of chain.findCellsOnChain({ script: lock, scriptType: "lock", scriptSearchMode: "exact", filter: { script: RUSD_TYPE }, withData: true })) {
+    total += ccc.numFromBytes(ccc.bytesFrom(cell.outputData).slice(0, 16));
+  }
+  return total;
+}
+/** Sends RUSD from the holder key to an address, each token cell at what it occupies there. */
+async function sendRusdFromHolder(to, amount) {
+  const signer = new ccc.SignerCkbPrivateKey(chain, tokenKey);
+  const holder = (await signer.getRecommendedAddressObj()).script;
+  const sized = lock => { const output = ccc.CellOutput.from({ capacity: 0n, lock, type: RUSD_TYPE }); output.capacity = ccc.fixedPointFrom(output.occupiedSize + 16); return output; };
+  const tx = ccc.Transaction.from({ outputs: [sized((await ccc.Address.fromString(to, chain)).script)], outputsData: [ccc.numLeToBytes(amount, 16)] });
+  await tx.completeInputsByUdt(signer, RUSD_TYPE);
+  const change = await tx.getInputsUdtBalance(chain, RUSD_TYPE) - tx.getOutputsUdtBalance(RUSD_TYPE);
+  assert.ok(change >= 0n, "The holder key holds too little RUSD for this run");
+  if (change > 0n) tx.addOutput(sized(holder), ccc.numLeToBytes(change, 16));
+  const contract = await chain.findSingletonCellByType(RUSD_CONTRACT, true);
+  assert.ok(contract, "The RUSD contract cell was not found");
+  tx.addCellDeps({ outPoint: contract.outPoint, depType: "code" });
+  await tx.completeInputsByCapacity(signer);
+  await tx.completeFeeBy(signer, 1000);
+  return signer.sendTransaction(tx);
+}
+async function verifyRusd() {
+  const holderAddress = await new ccc.SignerCkbPrivateKey(chain, tokenKey).getRecommendedAddress();
+  const perAccount = 25n * RUSD_UNIT;
+  // The holder pays the token cells' capacity and the fees: testnet CKB from the faucet, like the accounts'.
+  const holderSigner = new ccc.SignerCkbPrivateKey(chain, tokenKey);
+  if (await holderSigner.getBalance() < 1000n * 100_000_000n) {
+    await json("https://faucet-api.nervos.org/claim_events", { claim_event: { address_hash: holderAddress, amount: "10000" } });
+    for (let attempt = 0; attempt < 90 && await holderSigner.getBalance() < 1000n * 100_000_000n; attempt++) await new Promise(resolve => setTimeout(resolve, 3000));
+  }
+  assert.ok(await rusdOf(holderAddress) >= perAccount * BigInt(activePages.length), `The holder key (${holderAddress}) needs ${25 * activePages.length} RUSD`);
+  // Both accounts open with the same peer, so a payment between them needs no RUSD channel between two peers.
+  const peer = await activePages[0].page.evaluate(async () => (await window.probe.fiber.refreshChannels()).find(channel => channel.status === "ready")?.raw.pubkey);
+  assert.equal(typeof peer, "string", "The first account's CKB channel must name its peer");
+  const tokenChannels = page => page.evaluate(async () => (await window.probe.fiber.refreshChannels()).filter(channel => channel.raw.funding_udt_type_script).map(channel => ({ id: channel.id, status: channel.status, local: channel.raw.local_balance, remote: channel.raw.remote_balance })));
+  for (const entry of activePages) {
+    const { page, mailbox } = entry;
+    const address = await page.evaluate(() => window.probe.account.address);
+    if (await rusdOf(address) < 21n * RUSD_UNIT && !(await tokenChannels(page)).some(channel => channel.status === "ready")) {
+      const funded = await sendRusdFromHolder(address, perAccount);
+      await committed(funded);
+      await record("PASS disposable wallet funded with RUSD", { address, transactionHash: funded });
+    }
+    if (!(await tokenChannels(page)).some(channel => channel.status === "ready")) {
+      const opened = await approved(page, mailbox, ({ rusd, peer }) => window.probe.fiber.openChannel({ udtTypeScript: rusd, fundingAmount: 2_100_000_000n, public: true, peer }), { rusd: RUSD, peer }, ["Activate", "Continue"], async (button, text) => {
+        if (button !== "Activate") return;
+        assert.ok(text.includes("21 RUSD"), "The channel-open dialog must show 21 RUSD");
+        // The node's key already holds a CKB channel's 62 CKB reserve: a token channel adds the rest of 204 CKB.
+        assert.ok(text.includes("142 CKB"), "The channel-open dialog must show the token channel's fee reserve");
+      });
+      assert.ok(opened.fundingTxHash, "Token channel funding must return its transaction hash");
+      await committed(opened.fundingTxHash);
+      await record("PASS RUSD channel funding committed", { channelId: opened.channelId, fundingTxHash: opened.fundingTxHash, feeReserveTxHash: opened.feeReserveTxHash });
+    }
+    let ready = [];
+    for (let attempt = 0; attempt < 80 && !ready.length; attempt++) {
+      ready = (await tokenChannels(page)).filter(channel => channel.status === "ready");
+      if (!ready.length) await page.waitForTimeout(3000);
+    }
+    assert.ok(ready.length, "The RUSD channel must reach READY");
+    await record("PASS RUSD channel READY", { channels: ready });
+  }
+  const [first, second] = activePages;
+  // Nobody can be paid RUSD through the peer until the peer holds some on their channel (it put in none). So the
+  // first account sends the peer 3 RUSD (keysend); then the second can pay the first, and after that the first
+  // can pay the second.
+  const gift = await approved(first.page, first.mailbox, async ({ rusd, peer }) => {
+    const sent = await window.probe.fiber.node.sendPayment({ keysend: true, target_pubkey: peer, amount: "0x11e1a300", udt_type_script: rusd });
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const payment = await window.probe.fiber.node.getPayment({ payment_hash: sent.payment_hash });
+      if (payment.status === "Success" || payment.status === "Failed") return payment;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+    throw new Error("The RUSD keysend did not finish");
+  }, { rusd: RUSD, peer }, ["Continue", "Approve"]);
+  assert.equal(gift.status, "Success", `RUSD keysend to the peer: ${gift.failed_error ?? gift.status}`);
+  await record("PASS RUSD keysend to the channel peer", { paymentHash: gift.payment_hash, amount: "3 RUSD" });
+  for (const [senderEntry, receiverEntry] of [[second, first], [first, second]]) {
+    const sender = senderEntry.page, receiver = receiverEntry.page;
+    const invoice = await receiver.evaluate(async rusd => (await window.probe.fiber.createInvoice({ amount: "0x5f5e100", currency: "Fibt", description: "KeyWay disposable RUSD verification", expiry: "0xe10", udt_type_script: rusd })).invoice_address, RUSD);
+    let estimate;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      estimate = await sender.evaluate(async invoice => {
+        const result = await window.probe.fiber.estimatePayment({ invoice, max_fee_amount: "0x5f5e100" });
+        return { routable: result.routable, error: result.error?.message };
+      }, invoice);
+      if (estimate.routable) break;
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+    assert.equal(estimate.routable, true, `No route for the 1 RUSD payment: ${estimate.error}`);
+    const payment = await approved(sender, senderEntry.mailbox, invoice => window.probe.fiber.payInvoice(invoice, { max_fee_amount: "0x5f5e100" }), invoice, ["Continue", "Approve"]);
+    assert.equal(payment.status, "Success");
+    const received = await receiver.evaluate(hash => window.probe.fiber.getInvoice({ payment_hash: hash }), payment.payment_hash);
+    assert.equal(received.status, "Paid");
+    await record("PASS real routed 1 RUSD payment", { paymentHash: payment.payment_hash, senderStatus: payment.status, receiverStatus: received.status });
+  }
+  await record("RUSD channel balances after the payments", { first: await tokenChannels(first.page), second: await tokenChannels(second.page) });
+}
+/** After the channels are closed: the RUSD is back on-chain, and each account sends it to the holder (an on-chain token send through the account's signer). */
+async function returnRusd() {
+  const holderAddress = await new ccc.SignerCkbPrivateKey(chain, tokenKey).getRecommendedAddress();
+  for (const [index, { page, mailbox }] of activePages.entries()) {
+    const address = await page.evaluate(() => window.probe.account.address);
+    let balance = 0n;
+    // 25 RUSD in; the first account gave the peer 3, and each paid and was paid 1 (less a routing fee).
+    const expected = (index === 0 ? 21n : 24n) * RUSD_UNIT;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      balance = await rusdOf(address);
+      if (balance >= expected) break;
+      await page.waitForTimeout(3000);
+    }
+    assert.ok(balance >= expected, `After the close the account must hold its RUSD again on-chain: ${balance}`);
+    await record("PASS RUSD back on-chain after the cooperative close", { address, rusd: (Number(balance) / 1e8).toString() });
+    const hash = await approved(page, mailbox, async ({ holderAddress, type, contractType, amount }) => {
+      const signer = window.probe.account.signer;
+      const lock = (await window.ccc.Address.fromString(holderAddress, signer.client)).script;
+      const output = window.ccc.CellOutput.from({ capacity: 0n, lock, type });
+      output.capacity = window.ccc.fixedPointFrom(output.occupiedSize + 16);
+      const tx = window.ccc.Transaction.from({ outputs: [output], outputsData: [window.ccc.numLeToBytes(BigInt(amount), 16)] });
+      await tx.completeInputsByUdt(signer, type);
+      const contract = await signer.client.findSingletonCellByType(contractType, true);
+      tx.addCellDeps({ outPoint: contract.outPoint, depType: "code" });
+      await tx.completeInputsByCapacity(signer);
+      await tx.completeFeeBy(signer, 1_000n);
+      return signer.sendTransaction(tx);
+    }, { holderAddress, type: RUSD_TYPE, contractType: RUSD_CONTRACT, amount: balance.toString() }, ["Continue", "Approve"], async (button, text) => {
+      if (button === "Approve") assert.ok(text.includes("RUSD"), "The approval must name the token being sent");
+    });
+    await committed(hash);
+    await record("PASS on-chain RUSD send through the account's signer", { transactionHash: hash, rusd: (Number(balance) / 1e8).toString() });
+  }
 }
 async function closeChannels(entry) {
   const { page, mailbox } = entry;
@@ -409,7 +558,9 @@ try {
     }
     assert.ok(after >= before + 100n * 100_000_000n, "Recipient balance must increase by 100 CKB");
     await record("PASS plain 100 CKB transfer committed", { transactionHash: hash, destination, receivedShannons: (after - before).toString() });
+    if (verifyToken) await verifyRusd();
     for (const entry of activePages) await closeChannels(entry);
+    if (verifyToken) await returnRusd();
     for (const { page } of activePages) await page.evaluate(() => window.probe.auth.logout());
     await record("PASS full funded flow and transactional logout", { mode: browserMode ? "browser" : "hosted" });
   }

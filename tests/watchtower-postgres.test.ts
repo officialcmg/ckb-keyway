@@ -53,6 +53,24 @@ test("browser-node watchtower storage and passes", { skip: !enabled }, async (t)
     await assert.rejects(watchtowerRequest(ana, revoke(id, 10, { codeHash: `0x${"aa".repeat(32)}`, hashType: "type", args: "0x" })), /asset/);
   });
 
+  await t.test("a channel in a token KeyWay can move is watched; one in any other token is refused", async () => {
+    const user = { id: crypto.randomUUID() };
+    const rusd = { code_hash: "0x1142755a044bf2ee358cba9f2da187ce928c91cd4dc8692ded0337efa677d21a", hash_type: "type", args: "0x878fcc6f1f08d48e87bb1c3b3d5083f23f8a39c5d5c764f253b55b998526439b" };
+    const token = (id: string, script: typeof rusd) => parseWatchtowerRequest({ operation: "watch", channelId: id, localFundingPubkey: K1, remoteFundingPubkey: K2, fundingUdtTypeScript: script });
+    const id = channelId();
+    await watchtowerRequest(user, token(id, rusd));
+    const [row] = await sql<Array<{ funding_udt_type_script: { codeHash: string; args: string } | null }>>`select funding_udt_type_script from keyway_v2_watchtower_channels where user_id = ${user.id} and channel_id = ${id}`;
+    assert.deepEqual([row.funding_udt_type_script?.codeHash, row.funding_udt_type_script?.args], [rusd.code_hash, rusd.args]);
+    // Its revocation pays the same token back; plain CKB or another token is refused.
+    const type = { codeHash: rusd.code_hash, hashType: "type" as const, args: rusd.args };
+    assert.equal(((await watchtowerRequest(user, revoke(id, 4, type))) as { stored: boolean }).stored, true);
+    await assert.rejects(watchtowerRequest(user, revoke(id, 5)), /asset/);
+    await assert.rejects(watchtowerRequest(user, revoke(id, 5, { ...type, args: `0x${"cc".repeat(32)}` })), /asset/);
+    // A token whose contract the watchtower doesn't know, and one whose args carry extension flags.
+    await assert.rejects(watchtowerRequest(user, token(channelId(), { ...rusd, code_hash: `0x${"aa".repeat(32)}` })), /Token channels are not watched/);
+    await assert.rejects(watchtowerRequest(user, token(channelId(), { ...rusd, args: `${rusd.args}01000000` })), /Token channels are not watched/);
+  });
+
   await t.test("limits open channels per user", async () => {
     const user = { id: crypto.randomUUID() };
     await sql`insert into keyway_v2_watchtower_channels (user_id, channel_id, local_funding_pubkey, remote_funding_pubkey, funding_lock_args, peer_commitment_key)

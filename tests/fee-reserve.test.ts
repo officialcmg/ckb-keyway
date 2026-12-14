@@ -599,3 +599,45 @@ test("a reserve this page sent doesn't count for the next open once any transact
   });
   assert.equal(await sentReserveStands({ client, viewer: client, txHash }), false, "a channel opened now would be left without a reserve");
 });
+
+// Token channels: a claim pays its tokens into a token cell on the node's key (142 CKB), which Fiber's watchtower
+// takes from the key's plain CKB. So the reserve is larger while a token channel is open.
+
+test("the reserve a sweep keeps is the token reserve while a token channel is open, and the plain one otherwise", async () => {
+  const { feeReserveFor, TOKEN_FEE_RESERVE } = await import("../src/sdk/browser/fee-reserve.ts");
+  const rusd = { code_hash: `0x${"11".repeat(32)}`, hash_type: "type", args: `0x${"22".repeat(32)}` };
+  const token = (state_name: string, state_flags?: string) => ({ ...channel(state_name, state_flags), funding_udt_type_script: rusd });
+  assert.equal(TOKEN_FEE_RESERVE, 204n * CKB, "the plain reserve and the token cell a claim pays into");
+  assert.equal(feeReserveFor([channel("CHANNEL_READY")]), FEE_RESERVE);
+  assert.equal(feeReserveFor([channel("CHANNEL_READY"), token("CHANNEL_READY")]), TOKEN_FEE_RESERVE);
+  assert.equal(feeReserveFor([token("CLOSED", "UNCOOPERATIVE_LOCAL|WAITING_ONCHAIN_SETTLEMENT")]), TOKEN_FEE_RESERVE, "a force-closed token channel still has its claim to pay for");
+  // A token channel that is closed for good no longer raises it.
+  assert.equal(feeReserveFor([channel("CHANNEL_READY"), token("CLOSED", "COOPERATIVE")]), FEE_RESERVE);
+  assert.equal(feeReserveFor([channel("CHANNEL_READY"), { ...channel("CHANNEL_READY"), funding_udt_type_script: null }]), FEE_RESERVE);
+});
+
+test("opening a token channel sends what the node's key is missing of the token reserve, and nothing when it holds enough", async () => {
+  const { createFeeReserve, TOKEN_FEE_RESERVE } = await import("../src/sdk/browser/fee-reserve.ts");
+  /** The node's key holding these plain cells (and one token cell, which never counts). */
+  const shortfall = async (plain: bigint[]) => {
+    const client = new ccc.ClientPublicTestnet({ url: "http://127.0.0.1:9/" });
+    const lock = (await new ccc.SignerCkbPrivateKey(client, settlementKey).getRecommendedAddressObj()).script;
+    const cells = [
+      ...plain.map((capacity, index) => ccc.Cell.from({ outPoint: { txHash: `0x${"5e".repeat(32)}`, index }, cellOutput: { lock, capacity }, outputData: "0x" })),
+      ccc.Cell.from({ outPoint: { txHash: `0x${"5f".repeat(32)}`, index: 0 }, cellOutput: { lock, capacity: 500n * CKB, type: { codeHash: `0x${"11".repeat(32)}`, hashType: "type", args: `0x${"22".repeat(32)}` } }, outputData: `0x${"01".repeat(16)}` }),
+    ];
+    Object.assign(client, {
+      findCellsOnChain: async function* () { yield* cells; },
+      getCellLiveNoCache: async () => ({}),
+      getTransactionNoCache: async () => ({ status: "committed" }),
+    });
+    const reserve = createFeeReserve({ client, lock: async () => lock } as unknown as Parameters<typeof createFeeReserve>[0]);
+    return reserve.tokenShortfall();
+  };
+  assert.equal(await shortfall([]), TOKEN_FEE_RESERVE, "an empty key is sent the whole token reserve");
+  assert.equal(await shortfall([FEE_RESERVE]), 142n * CKB, "a key that holds a CKB channel's reserve is sent the rest");
+  assert.equal(await shortfall([FEE_RESERVE, 142n * CKB]), 0n);
+  assert.equal(await shortfall([TOKEN_FEE_RESERVE - 1_000_000n]), 0n, "a reserve that has paid a few fees still does");
+  assert.equal(await shortfall([203n * CKB]), FEE_RESERVE, "just short of a token claim's needs: never less than a cell that can stand on its own");
+  assert.equal(await shortfall([180n * CKB]), FEE_RESERVE);
+});

@@ -12,6 +12,15 @@ const RUSD_CONTRACT_TYPE_ID_ARGS = "0x97d30b723c0b2c66e9cb8d4d0df4ab5d7222cbb00d
 export const FEE_RESERVE = 62n * 100_000_000n;
 /** The smallest plain CKB cell (61 CKB of occupied capacity). */
 export const MIN_PLAIN_CELL = 61n * 100_000_000n;
+/**
+ * A claim on a force-closed token channel pays its tokens into a token cell on the node's key: 142 CKB under the
+ * key's lock for a token with plain args. Fiber's watchtower (hosted nodes) takes that cell's capacity from the
+ * key's plain CKB, beside a 61 CKB change cell and the fee (`watchtower/actor.rs` `build_settlement_tx`, the token
+ * branch); the in-page watchtower needs it from there for a payment in flight (watchtower-settle.ts).
+ */
+export const TOKEN_CLAIM_CELL = 142n * 100_000_000n;
+/** The fee reserve while a token channel is open: FEE_RESERVE and the token cell a claim pays into. */
+export const TOKEN_FEE_RESERVE = FEE_RESERVE + TOKEN_CLAIM_CELL;
 
 type ChannelState = { channel_id?: unknown; channel_outpoint?: unknown; shutdown_transaction_hash?: unknown; state: { state_name: string; state_flags?: unknown } };
 /**
@@ -78,6 +87,14 @@ export function needsFeeReserve(channels: ChannelState[], finishedOnChain: reado
       && finishedOnChain.some((item) => Boolean(item.finished) && item.channelId === id && item.fundingOutPoint === outPoint && item.closingTx === closing);
   };
   return channels.some((channel) => !channelFinished(channel) && !settledOnChain(channel));
+}
+
+/**
+ * The reserve a sweep leaves on the key while one is needed: the token reserve while any channel that isn't
+ * finished is a token channel, else the plain one.
+ */
+export function feeReserveFor(channels: Array<ChannelState & { funding_udt_type_script?: unknown }>): bigint {
+  return channels.some((channel) => !channelFinished(channel) && Boolean(channel.funding_udt_type_script)) ? TOKEN_FEE_RESERVE : FEE_RESERVE;
 }
 
 /**
@@ -264,6 +281,24 @@ export async function sweepSettlement(client: ccc.Client, settlementKey: ccc.Hex
 }
 
 const TYPE_ID_CODE_HASH = "0x00000000000000000000000000000000000000000000000000545950455f4944";
+
+/**
+ * Whether KeyWay can build transactions that move this token: CCC's xUDT deployment or RUSD's own, with plain args
+ * (see `hasPlainTokenArgs`). These are the tokens `addTokenCellDeps` knows the contract cell of.
+ */
+export async function isMovableToken(client: ccc.Client, type: ccc.ScriptLike): Promise<boolean> {
+  const script = ccc.Script.from(type);
+  if (!hasPlainTokenArgs(script)) return false;
+  if (isXudtCompatible(script)) return true;
+  const xudt = await client.getKnownScript(ccc.KnownScript.XUdt);
+  return script.codeHash === xudt.codeHash && script.hashType === xudt.hashType;
+}
+
+/** A token cell's amount: the first 16 bytes of its data, little-endian. Undefined when the data is shorter. */
+export function tokenAmountOf(data: ccc.HexLike): bigint | undefined {
+  const bytes = ccc.bytesFrom(data);
+  return bytes.length < 16 ? undefined : ccc.numFromBytes(bytes.slice(0, 16));
+}
 
 /** Cell deps for moving xUDT cells: CCC's xUDT deployment, and the RUSD contract for xUDT-compatible ones. */
 export async function addTokenCellDeps(client: ccc.Client, tx: ccc.Transaction, cells: Array<{ cellOutput: { type?: ccc.Script } }>): Promise<void> {

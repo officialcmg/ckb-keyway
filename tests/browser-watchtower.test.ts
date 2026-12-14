@@ -20,6 +20,8 @@ const PREIMAGE = "33".repeat(32);
 const CHANNEL = `0x${"ab".repeat(32)}`;
 
 const userLock = ccc.Script.from({ codeHash: `0x${"9b".repeat(32)}`, hashType: "type", args: `0x${"01".repeat(20)}` });
+/** RUSD on CKB testnet, the token Fiber's testnet nodes accept. */
+const RUSD = ccc.Script.from({ codeHash: "0x1142755a044bf2ee358cba9f2da187ce928c91cd4dc8692ded0337efa677d21a", hashType: "type", args: "0x878fcc6f1f08d48e87bb1c3b3d5083f23f8a39c5d5c764f253b55b998526439b" });
 function revocationJson(commitment: bigint, capacity = 1000n * 100_000_000n, type?: ccc.ScriptLike) {
   return {
     commitment_number: `0x${commitment.toString(16)}`,
@@ -479,7 +481,10 @@ test("the API accepts only well-formed watch data", () => {
   assert.throws(() => parseWatchtowerRequest({ ...watch, localFundingPubkey: `0x02${"00".repeat(32)}` }), /funding key/);
   assert.throws(() => parseWatchtowerRequest({ ...watch, channelId: "0x12" }), /channel ID/);
   assert.throws(() => parseWatchtowerRequest({ operation: "drop-everything" }), /Unsupported/);
-  assert.throws(() => parseWatchtowerRequest({ ...watch, fundingUdtTypeScript: { code_hash: `0x${"aa".repeat(32)}`, hash_type: "type", args: "0x" } }), /Token channels/);
+  // A token channel's script is read; which tokens are watched is decided when the channel is registered.
+  const token = parseWatchtowerRequest({ ...watch, fundingUdtTypeScript: { code_hash: RUSD.codeHash, hash_type: RUSD.hashType, args: RUSD.args } });
+  assert.ok(token.operation === "watch" && token.fundingUdtTypeScript?.eq(RUSD));
+  assert.throws(() => parseWatchtowerRequest({ ...watch, fundingUdtTypeScript: { code_hash: "0x12", hash_type: "type", args: "0x" } }), /token script/);
   const revocation = parseRevocation(revocationJson(9n));
   assert.equal(revocation.commitmentNumber, 9n);
   assert.equal(revocation.outputData, "0x");
@@ -531,6 +536,68 @@ test("the penalty pays the user and returns the watchtower's own capacity less t
   const fee = feeIn - tx.outputs[1].capacity;
   assert.ok(fee > 0n && fee < 10_000n, `fee ${fee}`);
   assert.equal(tx.inputs.length, 2);
+});
+
+/** A token channel's penalty, built without the network: the contract cells are found by their type IDs. */
+async function tokenPenalty(options: { held: bigint; paid: bigint; outputType?: ccc.Script; commitmentType?: ccc.Script | null }) {
+  const CKB = 100_000_000n;
+  const client = new ccc.ClientPublicTestnet();
+  const feeSigner = new ccc.SignerCkbPrivateKey(client, `0x${"42".repeat(32)}`);
+  const feeLock = (await feeSigner.getRecommendedAddressObj()).script;
+  const commitmentOutPoint = ccc.OutPoint.from({ txHash: `0x${"01".repeat(32)}`, index: 0 });
+  const amount = (value: bigint) => ccc.hexFrom(ccc.numLeToBytes(value, 16));
+  const commitmentType = options.commitmentType === null ? undefined : options.commitmentType ?? RUSD;
+  const commitmentCell = ccc.Cell.from({
+    outPoint: commitmentOutPoint,
+    cellOutput: { capacity: 300n * CKB, lock: { codeHash: COMMITMENT_LOCK.testnet.codeHash, hashType: "type", args: `0x${"00".repeat(57)}` }, type: commitmentType },
+    outputData: commitmentType ? amount(options.held) : "0x",
+  });
+  const feeCell = ccc.Cell.from({ outPoint: { txHash: `0x${"0f".repeat(32)}`, index: 0 }, cellOutput: { capacity: 10_000n * CKB, lock: feeLock }, outputData: "0x" });
+  const contracts: string[] = [];
+  Object.assign(client, {
+    findCellsPagedNoCache: async (key: { scriptSearchMode?: string }) => ({ cells: key.scriptSearchMode === "exact" ? [feeCell] : [], lastCursor: "" }),
+    getCell: async (outPoint: ccc.OutPointLike) => (ccc.OutPoint.from(outPoint).eq(commitmentOutPoint) ? commitmentCell : feeCell),
+    findSingletonCellByType: async (type: ccc.ScriptLike) => {
+      contracts.push(ccc.hexFrom(type.args));
+      return ccc.Cell.from({ outPoint: { txHash: ccc.hashCkb(type.args), index: 0 }, cellOutput: { capacity: 0n, lock: feeLock }, outputData: "0x" });
+    },
+  });
+  const outputType = options.outputType ?? RUSD;
+  const data = ccc.bytesFrom(amount(options.paid));
+  const revocation = parseRevocation({
+    commitment_number: "0x2", aggregated_signature: `0x${"5a".repeat(64)}`,
+    output: ccc.CellOutput.from({ capacity: 300n * CKB, lock: userLock, type: outputType }).toHex(),
+    output_data: ccc.hexFrom(ccc.bytesConcat(ccc.numLeToBytes(data.length, 4), data)),
+  });
+  const tx = await buildPenaltyTransaction({
+    client, revocation, peerKey: `0x${"77".repeat(32)}`, feeSigner,
+    commitment: { outPoint: commitmentOutPoint, capacity: 300n * CKB, ...(commitmentType ? { type: commitmentType, outputData: commitmentCell.outputData } : {}) },
+  });
+  return { tx, contracts, feeIn: 10_000n * CKB };
+}
+
+test("a token channel's penalty pays the channel's tokens to the user and names the token contract", async () => {
+  const { tx, contracts, feeIn } = await tokenPenalty({ held: 2_100_000_000n, paid: 2_100_000_000n });
+  assert.ok(tx.outputs[0].type?.eq(RUSD), "the user's output carries the channel's token");
+  assert.equal(tx.outputs[0].lock.args, userLock.args);
+  assert.equal(ccc.numFromBytes(ccc.bytesFrom(tx.outputsData[0])), 2_100_000_000n, "every token in the channel");
+  assert.equal(tx.outputs[1].type, undefined, "the watchtower's change is plain CKB");
+  assert.equal(tx.outputsData[1], "0x");
+  const fee = feeIn - tx.outputs[1].capacity;
+  assert.ok(fee > 0n && fee < 10_000n, `the watchtower pays the fee and nothing else: ${fee}`);
+  // The commitment lock's contract and the token's, each found by its type ID.
+  assert.equal(contracts.length, 2);
+  for (const args of contracts) assert.ok(tx.cellDeps.some((dep) => dep.outPoint.txHash === ccc.hashCkb(args)), "the contract cell is a cell dep");
+});
+
+test("a token penalty that would destroy tokens, pay another token, or name a token KeyWay can't move is not built", async () => {
+  await assert.rejects(tokenPenalty({ held: 2_100_000_000n, paid: 2_000_000_000n }), /does not hold the commitment cell's tokens/);
+  await assert.rejects(tokenPenalty({ held: 2_100_000_000n, paid: 2_200_000_000n }), /does not hold the commitment cell's tokens/);
+  const other = ccc.Script.from({ ...RUSD, args: `0x${"cc".repeat(32)}` });
+  await assert.rejects(tokenPenalty({ held: 5n, paid: 5n, outputType: other }), /asset/);
+  await assert.rejects(tokenPenalty({ held: 5n, paid: 5n, commitmentType: null }), /asset/);
+  const unknown = ccc.Script.from({ codeHash: `0x${"aa".repeat(32)}`, hashType: "type", args: `0x${"cc".repeat(32)}` });
+  await assert.rejects(tokenPenalty({ held: 5n, paid: 5n, outputType: unknown, commitmentType: unknown }), /not watched for this token/);
 });
 
 test("a penalty the chain dropped leaves no phantom fee cell for the next pass, and isn't read as sent", async () => {
