@@ -3,9 +3,9 @@ import type { KeyWayRecovery } from "./account-lock";
 import type { KeyWayApiClient } from "./api-client";
 import type { RequestEmailCode } from "./email-code";
 import { KeyWaySigner } from "./keyway-signer";
-import { FEE_RESERVE, MIN_PLAIN_CELL, TOKEN_CLAIM_CELL, TOKEN_FEE_RESERVE } from "./settlement-sweep";
+import { FEE_RESERVE, MIN_PLAIN_CELL, tokenClaimCell, tokenFeeReserve } from "./settlement-sweep";
 
-export { FEE_RESERVE, TOKEN_FEE_RESERVE, feeReserveFor, needsFeeReserve } from "./settlement-sweep";
+export { FEE_RESERVE, TOKEN_FEE_RESERVE, feeReserveFor, needsFeeReserve, tokenFeeReserve } from "./settlement-sweep";
 
 /**
  * Whether the node's key already holds a plain cell the watchtower can use for fees.
@@ -42,9 +42,6 @@ async function standingPlainCkb(client: ccc.Client, lock: ccc.ScriptLike): Promi
   }
   return { total, cells };
 }
-
-/** What a token claim needs on the key at the least: the token cell, a plain cell beside it, and a fee. */
-const TOKEN_RESERVE_FLOOR = TOKEN_CLAIM_CELL + MIN_PLAIN_CELL + 1_000_000n;
 
 async function reserveCellStands(client: ccc.Client, outPoint: ccc.OutPoint): Promise<boolean> {
   if (await client.getCellLiveNoCache(outPoint, false, true)) return true;
@@ -110,18 +107,19 @@ export function createFeeReserve(options: Omit<Parameters<typeof sendFeeReserve>
   let sentAmount = 0n;
   return {
     /**
-     * The CKB an open of a token channel must also send to the node's key, or 0n when the key holds enough: what
-     * is missing of the token reserve (TOKEN_FEE_RESERVE), as a cell of at least the plain reserve. A key that
-     * already holds the plain reserve from a CKB channel is sent the rest.
+     * The CKB an open of a channel in this token must also send to the node's key, or 0n when the key holds
+     * enough: what is missing of the token's reserve (`tokenFeeReserve`), as a cell of at least the plain reserve.
+     * A key that already holds the plain reserve from a CKB channel is sent the rest. Enough is what one token
+     * claim needs at the least: the token cell, a plain cell beside it, and a fee.
      */
-    async tokenShortfall(): Promise<bigint> {
+    async tokenShortfall(type: { args: ccc.HexLike }): Promise<bigint> {
       const viewer = options.reserveClient ?? options.client;
       const { total, cells } = await standingPlainCkb(viewer, await options.lock());
       let held = total;
       // A reserve this page sent that the node key's client doesn't list yet counts too (see `needed`).
       if (sent !== undefined && !cells.has(`${sent}:0`) && await sentReserveStands({ client: options.client, viewer, txHash: sent }).catch(() => false)) held += sentAmount;
-      if (held >= TOKEN_RESERVE_FLOOR) return 0n;
-      const missing = TOKEN_FEE_RESERVE - held;
+      if (held >= tokenClaimCell(type) + MIN_PLAIN_CELL + 1_000_000n) return 0n;
+      const missing = tokenFeeReserve(type) - held;
       return missing > FEE_RESERVE ? missing : FEE_RESERVE;
     },
     /** Whether this open must also send the reserve, because the node's key doesn't hold one yet. */

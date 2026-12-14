@@ -604,8 +604,14 @@ test("a reserve this page sent doesn't count for the next open once any transact
 // takes from the key's plain CKB. So the reserve is larger while a token channel is open.
 
 test("the reserve a sweep keeps is the token reserve while a token channel is open, and the plain one otherwise", async () => {
-  const { feeReserveFor, TOKEN_FEE_RESERVE } = await import("../src/sdk/browser/fee-reserve.ts");
+  const { feeReserveFor, TOKEN_FEE_RESERVE, tokenFeeReserve } = await import("../src/sdk/browser/fee-reserve.ts");
   const rusd = { code_hash: `0x${"11".repeat(32)}`, hash_type: "type", args: `0x${"22".repeat(32)}` };
+  // A token whose type args carry four zero flag bytes: its token cell takes 4 CKB more, and so does its reserve.
+  const flagged = { ...rusd, args: `0x${"22".repeat(32)}00000000` };
+  assert.equal(tokenFeeReserve(rusd), TOKEN_FEE_RESERVE);
+  assert.equal(tokenFeeReserve(flagged), 208n * CKB);
+  assert.equal(feeReserveFor([{ ...channel("CHANNEL_READY"), funding_udt_type_script: rusd }, { ...channel("CHANNEL_READY"), funding_udt_type_script: flagged }]), 208n * CKB, "the largest of the open token channels' reserves");
+  assert.equal(feeReserveFor([{ ...channel("CHANNEL_READY"), funding_udt_type_script: { args: 7 } }]), 208n * CKB, "a script that can't be read counts at the longest args");
   const token = (state_name: string, state_flags?: string) => ({ ...channel(state_name, state_flags), funding_udt_type_script: rusd });
   assert.equal(TOKEN_FEE_RESERVE, 204n * CKB, "the plain reserve and the token cell a claim pays into");
   assert.equal(feeReserveFor([channel("CHANNEL_READY")]), FEE_RESERVE);
@@ -619,7 +625,7 @@ test("the reserve a sweep keeps is the token reserve while a token channel is op
 test("opening a token channel sends what the node's key is missing of the token reserve, and nothing when it holds enough", async () => {
   const { createFeeReserve, TOKEN_FEE_RESERVE } = await import("../src/sdk/browser/fee-reserve.ts");
   /** The node's key holding these plain cells (and one token cell, which never counts). */
-  const shortfall = async (plain: bigint[]) => {
+  const shortfall = async (plain: bigint[], args = `0x${"22".repeat(32)}`) => {
     const client = new ccc.ClientPublicTestnet({ url: "http://127.0.0.1:9/" });
     const lock = (await new ccc.SignerCkbPrivateKey(client, settlementKey).getRecommendedAddressObj()).script;
     const cells = [
@@ -632,7 +638,7 @@ test("opening a token channel sends what the node's key is missing of the token 
       getTransactionNoCache: async () => ({ status: "committed" }),
     });
     const reserve = createFeeReserve({ client, lock: async () => lock } as unknown as Parameters<typeof createFeeReserve>[0]);
-    return reserve.tokenShortfall();
+    return reserve.tokenShortfall({ args });
   };
   assert.equal(await shortfall([]), TOKEN_FEE_RESERVE, "an empty key is sent the whole token reserve");
   assert.equal(await shortfall([FEE_RESERVE]), 142n * CKB, "a key that holds a CKB channel's reserve is sent the rest");
@@ -640,4 +646,10 @@ test("opening a token channel sends what the node's key is missing of the token 
   assert.equal(await shortfall([TOKEN_FEE_RESERVE - 1_000_000n]), 0n, "a reserve that has paid a few fees still does");
   assert.equal(await shortfall([203n * CKB]), FEE_RESERVE, "just short of a token claim's needs: never less than a cell that can stand on its own");
   assert.equal(await shortfall([180n * CKB]), FEE_RESERVE);
+  // A token with 36-byte type args: its token cell takes 146 CKB, so its reserve is 208 CKB.
+  const flagged = `0x${"22".repeat(32)}00000000`;
+  assert.equal(await shortfall([], flagged), 208n * CKB);
+  assert.equal(await shortfall([FEE_RESERVE], flagged), 146n * CKB);
+  assert.equal(await shortfall([TOKEN_FEE_RESERVE], flagged), FEE_RESERVE, "a 32-byte token's reserve is short of this token's claim");
+  assert.equal(await shortfall([208n * CKB], flagged), 0n);
 });

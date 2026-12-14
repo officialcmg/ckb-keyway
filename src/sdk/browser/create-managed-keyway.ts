@@ -167,7 +167,7 @@ export function createManagedKeyWay(options: {
   async function openFundedChannelNow(opening: ChannelOpening, params: KeyWayFundingParams) {
     opening.peer = params.pubkey;
     // A token channel's claim needs more CKB on the node's key than a CKB channel's (fee-reserve.ts).
-    opening.reserve = params.funding_udt_type_script ? await feeReserve.tokenShortfall() : await feeReserve.needed() ? FEE_RESERVE : 0n;
+    opening.reserve = params.funding_udt_type_script ? await feeReserve.tokenShortfall(params.funding_udt_type_script) : await feeReserve.needed() ? FEE_RESERVE : 0n;
     opening.withReserve = opening.reserve > 0n;
     const funding = await resolveExternalFunding(undefined);
     opening.request = { fundingAmount: BigInt(params.funding_amount), udtTypeScript: params.funding_udt_type_script, shutdownScript: funding.shutdownScript };

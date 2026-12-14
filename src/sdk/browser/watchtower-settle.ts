@@ -776,9 +776,20 @@ async function settle(options: SettleOptions, seen: { closingTx?: ccc.Hex; claim
   // what the freed CKB doesn't cover of it and of the token cell comes from the key's own cells.
   const payout = token && (plan.tokens ?? 0n) > 0n ? ccc.CellOutput.from({ capacity: 0n, lock: nodeLock, type: token.type }) : undefined;
   if (payout) payout.capacity = ccc.fixedPointFrom(payout.occupiedSize + 16);
+  // Token cells of this token already on the key (an earlier claim's, not swept yet) go into the same token cell:
+  // each claim would otherwise need a token cell's capacity from the key's plain CKB, and the reserve holds one.
+  const merged: ccc.Cell[] = [];
+  if (payout && token) {
+    for await (const held of client.findCells({ script: nodeLock, scriptType: "lock", scriptSearchMode: "exact", filter: { script: token.type }, withData: true })) {
+      if (!held.cellOutput.type?.eq(token.type) || tokenAmountOf(held.outputData) === undefined) continue;
+      merged.push(held);
+      if (merged.length >= MERGED_TOKEN_CELLS) break;
+    }
+  }
+  const paidOut = (plan.tokens ?? 0n) + merged.reduce((sum, held) => sum + tokenAmountOf(held.outputData)!, 0n);
   const tx = ccc.Transaction.from({
     cellDeps: await commitmentLockCellDeps(client, options.network),
-    inputs: [{ previousOutput: cell, since: plan.since }],
+    inputs: [{ previousOutput: cell, since: plan.since }, ...merged.map((held) => ({ previousOutput: held.outPoint }))],
     outputs: [
       ...(plan.successor ? [{ capacity: plan.successor.capacity, lock: { ...output.lock, args: plan.successor.args }, ...(token ? { type: token.type } : {}) }] : []),
       ...(payout ? [payout] : []),
@@ -786,7 +797,7 @@ async function settle(options: SettleOptions, seen: { closingTx?: ccc.Hex; claim
     ],
     outputsData: [
       ...(plan.successor ? [token ? amountData(plan.successor.tokens ?? 0n) : "0x"] : []),
-      ...(payout ? [amountData(plan.tokens!)] : []),
+      ...(payout ? [amountData(paidOut)] : []),
       "0x",
     ],
     witnesses: [ccc.hexFrom(concat(XUDT_COMPATIBLE_WITNESS, new Uint8Array([1]), plan.witnessState, unlock))],
@@ -827,6 +838,9 @@ async function settle(options: SettleOptions, seen: { closingTx?: ccc.Hex; claim
   if (!options.dryRun && options.live && !options.live()) return result("the node stopped before the claim was sent", undefined, undefined, true);
   return result("claimed", await (options.dryRun?.submit(signed) ?? client.sendTransaction(signed)), undefined, true);
 }
+
+/** The key's own token cells one claim takes in at most. */
+const MERGED_TOKEN_CELLS = 8;
 
 /** Whether a key holds no plain cell at all (no type script, no data): nothing a claim's fee could come from. */
 async function holdsNoPlainCell(client: ccc.Client, lock: ccc.Script): Promise<boolean> {

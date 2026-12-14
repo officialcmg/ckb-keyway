@@ -559,7 +559,7 @@ export function createKeyWay(options: CreateKeyWayOptions) {
     // Asked in turn with the node key's sweeps, of the client that sends them: a reserve a sweep has just sent
     // back is gone, even while that sweep is unconfirmed. From here to the end of this open the reserve stays put.
     // A token channel's claim needs more CKB on the node's key than a CKB channel's (fee-reserve.ts).
-    opening.reserve = await nodeKeySends.exclusive(async () => params.funding_udt_type_script ? feeReserve.tokenShortfall() : await feeReserve.needed() ? FEE_RESERVE : 0n);
+    opening.reserve = await nodeKeySends.exclusive(async () => params.funding_udt_type_script ? feeReserve.tokenShortfall(params.funding_udt_type_script) : await feeReserve.needed() ? FEE_RESERVE : 0n);
     opening.withReserve = opening.reserve > 0n;
     const funding = await resolveExternalFunding(undefined);
     opening.request = { fundingAmount: BigInt(params.funding_amount), udtTypeScript: params.funding_udt_type_script, shutdownScript: funding.shutdownScript };

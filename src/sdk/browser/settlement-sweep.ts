@@ -13,13 +13,21 @@ export const FEE_RESERVE = 62n * 100_000_000n;
 /** The smallest plain CKB cell (61 CKB of occupied capacity). */
 export const MIN_PLAIN_CELL = 61n * 100_000_000n;
 /**
- * A claim on a force-closed token channel pays its tokens into a token cell on the node's key: 142 CKB under the
- * key's lock for a token with plain args. Fiber's watchtower (hosted nodes) takes that cell's capacity from the
- * key's plain CKB, beside a 61 CKB change cell and the fee (`watchtower/actor.rs` `build_settlement_tx`, the token
- * branch); the in-page watchtower needs it from there for a payment in flight (watchtower-settle.ts).
+ * A claim on a force-closed token channel pays its tokens into a token cell on the node's key (a secp256k1 lock):
+ * what that cell occupies, 142 CKB for a token whose type args are 32 bytes (RUSD) and 146 CKB for the 36-byte
+ * form. Fiber's watchtower (hosted nodes) takes that cell's capacity from the key's plain CKB, beside a 61 CKB
+ * change cell and the fee (`watchtower/actor.rs` `build_settlement_tx`, the token branch); the in-page watchtower
+ * needs it from there for a payment in flight (watchtower-settle.ts).
  */
+export function tokenClaimCell(type: { args: ccc.HexLike }): bigint {
+  return ccc.fixedPointFrom(8 + (32 + 1 + 20) + (32 + 1 + ccc.bytesFrom(type.args).length) + 16);
+}
+/** The fee reserve while a channel in this token is open: FEE_RESERVE and the token cell a claim pays into. */
+export function tokenFeeReserve(type: { args: ccc.HexLike }): bigint {
+  return FEE_RESERVE + tokenClaimCell(type);
+}
+/** `tokenClaimCell` and `tokenFeeReserve` for a token whose type args are 32 bytes, such as RUSD. */
 export const TOKEN_CLAIM_CELL = 142n * 100_000_000n;
-/** The fee reserve while a token channel is open: FEE_RESERVE and the token cell a claim pays into. */
 export const TOKEN_FEE_RESERVE = FEE_RESERVE + TOKEN_CLAIM_CELL;
 
 type ChannelState = { channel_id?: unknown; channel_outpoint?: unknown; shutdown_transaction_hash?: unknown; state: { state_name: string; state_flags?: unknown } };
@@ -90,11 +98,19 @@ export function needsFeeReserve(channels: ChannelState[], finishedOnChain: reado
 }
 
 /**
- * The reserve a sweep leaves on the key while one is needed: the token reserve while any channel that isn't
- * finished is a token channel, else the plain one.
+ * The reserve a sweep leaves on the key while one is needed: the plain one, or, while any channel that isn't
+ * finished is a token channel, the largest of those channels' token reserves.
  */
 export function feeReserveFor(channels: Array<ChannelState & { funding_udt_type_script?: unknown }>): bigint {
-  return channels.some((channel) => !channelFinished(channel) && Boolean(channel.funding_udt_type_script)) ? TOKEN_FEE_RESERVE : FEE_RESERVE;
+  let reserve = FEE_RESERVE;
+  for (const channel of channels) {
+    const type = channel.funding_udt_type_script as { args?: unknown } | null | undefined;
+    if (!type || channelFinished(channel)) continue;
+    // A script that can't be read is counted at the longest args a movable token has.
+    const args = typeof type.args === "string" && /^0x([0-9a-f]{2})*$/i.test(type.args) ? type.args : `0x${"00".repeat(36)}`;
+    reserve = ccc.numMax(reserve, tokenFeeReserve({ args }));
+  }
+  return reserve;
 }
 
 /**

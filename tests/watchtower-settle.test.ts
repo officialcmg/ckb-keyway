@@ -429,13 +429,16 @@ function fakeChain(options: {
     async findSingletonCellByType(type: ccc.ScriptLike) {
       return { outPoint: ccc.OutPoint.from({ txHash: ccc.hashCkb(type.args), index: 0 }) };
     },
-    async *findCellsOnChain() {
+    async *findCellsOnChain(search?: { filter?: { script?: ccc.ScriptLike } }) {
       const nodeLock = await ready;
+      // Asked for one token's cells on the node's key, or (no type script named) for its plain cells: what a fee
+      // or a top-up is taken from.
+      const wanted = search?.filter?.script ? ccc.Script.from(search.filter.script) : undefined;
       for (const [txHash, { tx }] of txs) {
         for (let index = 0; index < tx.outputs.length; index++) {
-          // The node's plain cells: what a fee or a top-up is taken from.
-          if (!tx.outputs[index].lock.eq(nodeLock) || tx.outputs[index].type || !live.has(key({ txHash, index }))) continue;
-          yield ccc.Cell.from({ outPoint: { txHash, index }, cellOutput: tx.outputs[index], outputData: "0x" });
+          const type = tx.outputs[index].type;
+          if (!tx.outputs[index].lock.eq(nodeLock) || (wanted ? !type?.eq(wanted) : Boolean(type)) || !live.has(key({ txHash, index }))) continue;
+          yield ccc.Cell.from({ outPoint: { txHash, index }, cellOutput: tx.outputs[index], outputData: wanted ? tx.outputsData[index] ?? "0x" : "0x" });
         }
       }
     },
@@ -810,6 +813,34 @@ test("a payment in flight on a token channel is claimed into a token cell the no
   assert.equal(tokensIn(tx.outputsData[1]), 170n * CKB);
   assert.equal(tx.outputs[1].capacity, 142n * CKB);
   assert.ok(tx.outputs[2].lock.eq(nodeLock) && !tx.outputs[2].type && tx.outputs[2].capacity >= 61n * CKB);
+});
+
+test("a second payment claimed on a token channel goes into the token cell the first claim made, so the reserve pays for every claim, not just one", async () => {
+  // An incoming payment with its preimage and an outgoing one that has expired: two claims, one after the other.
+  const tlcs = tlcFixture({ offeredExpiry: NOW - HOUR });
+  const chain = fakeChain({ token: true, tlcs, preimages: new Map([[tlcs.incoming.payment_hash, tlcs.incomingPreimage]]), now: NOW });
+  const nodeLock = await chain.ready;
+  // The key holds 262 CKB: enough for one token cell and a plain cell beside it, not for two token cells.
+  chain.mine(ccc.Transaction.from({ outputs: [{ capacity: 62n * CKB, lock: nodeLock }], outputsData: ["0x"] }));
+  chain.setTip([100, 1, 3]);
+  assert.equal((await chain.settle()).status, "claimed");
+  const first = chain.sent[0];
+  assert.equal(tokensIn(first.outputsData[1]), 170n * CKB);
+  chain.mine(first);
+  assert.equal((await chain.settle()).status, "claimed");
+  const second = chain.sent[1];
+  // The first claim's token cell is an input, and one token cell comes out holding both payments.
+  assert.ok(second.inputs.some((input) => input.previousOutput.eq(ccc.OutPoint.from({ txHash: first.hash(), index: 1 }))), "the key's token cell is taken in");
+  assert.equal(second.outputs.filter((output) => output.lock.eq(nodeLock) && output.type?.eq(RUSD)).length, 1);
+  assert.equal(tokensIn(second.outputsData[1]), 170n * CKB + 180n * CKB);
+  assert.equal(second.outputs[1].capacity, 142n * CKB);
+  // The successor keeps the capacity and the rest of the tokens; nothing is created or destroyed.
+  assert.equal(second.outputs[0].capacity, 359n * CKB);
+  assert.equal(tokensIn(second.outputsData[0]), tlcs.capacity - 170n * CKB - 180n * CKB);
+  assert.ok(second.outputs[2].lock.eq(nodeLock) && !second.outputs[2].type && second.outputs[2].capacity >= 61n * CKB);
+  // An expiry claim: every input but the commitment cell carries the payment's expiry, the token cell included.
+  const expiry = (0x40n << 56n) | BigInt(Math.floor((NOW - HOUR) / 1000));
+  assert.ok(second.inputs.length >= 3 && second.inputs.slice(1).every((input) => input.since === expiry));
 });
 
 test("a token channel's claim plan counts tokens where a CKB channel's counts capacity", () => {
