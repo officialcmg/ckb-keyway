@@ -9,7 +9,6 @@ import test from "node:test";
 import {
   authorizationMatches,
   clearEmptyIdentity,
-  neverRan,
   completeDatabaseOperation,
   createCkbKey,
   createSnapshot,
@@ -377,17 +376,6 @@ test("an empty identity key file is removed so Fiber can make one; a real one is
   assert.deepEqual(await readFile(join(dataDir, "fiber", "sk")), identity);
 });
 
-test("a node counts as never run while its CKB key is still in the plain form the host wrote", async (context) => {
-  const { dataDir } = await fixture(context);
-  // With no key at all, nothing says the node is new: it counts as having run.
-  assert.equal(await neverRan(dataDir), false);
-  await createCkbKey(join(dataDir, "ckb", "key"));
-  assert.equal(await neverRan(dataDir), true);
-  // Fiber seals the key the first time it runs: a version byte, salt, nonce and ciphertext.
-  await writeFile(join(dataDir, "ckb", "key"), Buffer.concat([Buffer.from([0]), randomBytes(76)]));
-  assert.equal(await neverRan(dataDir), false);
-});
-
 test("a snapshot record cut short, or an archive without a record, stops nothing and is cleared by the next snapshot", async (context) => {
   const { dataDir, root } = await fixture(context);
   await createCkbKey(join(dataDir, "ckb", "key"));
@@ -410,4 +398,21 @@ test("a snapshot record cut short, or an archive without a record, stops nothing
   const [older, newer] = await listSnapshots({ userId: USER, root });
   await restoreSnapshot({ userId: USER, dataDir, root, name: newer.name, encryptionKey: ENCRYPTION_KEY });
   assert.ok(older.name < newer.name);
+});
+
+test("a snapshot in the older folder form is never cleared for a damaged record: it can still be read", async (context) => {
+  const { dataDir, root } = await fixture(context);
+  await createCkbKey(join(dataDir, "ckb", "key"));
+  await writeFile(join(dataDir, "fiber.db"), "channel-state");
+  // An old snapshot kept as a folder, whose record a full disk cut short.
+  await mkdir(join(root, "snap-5", "ckb"), { recursive: true });
+  await writeFile(join(root, "snap-5", "fiber.db"), "older channel-state");
+  await writeFile(join(root, "snap-5.json"), "");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await createSnapshot({ userId: USER, dataDir, root, encryptionKey: ENCRYPTION_KEY, keep: 2 });
+  }
+  assert.equal(await readFile(join(root, "snap-5", "fiber.db"), "utf8"), "older channel-state");
+  // The two newest readable snapshots, and the folder with its record.
+  assert.equal((await readdir(root)).length, 6);
 });

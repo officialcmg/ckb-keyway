@@ -9,6 +9,8 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 
 const USER_ID = /^[0-9a-f]{64}$/;
+// Written in a node's folder once it runs on Fiber 0.10.1 (or is made on it): no upgrade snapshot is needed again.
+const UPGRADE_MARKER = "keyway-fiber-0.10.1";
 // A node's keys: its CKB key (which Fiber seals with the secret-key password once it has run) and its identity key.
 const KEY_FILES = ["ckb/key", "fiber/sk"];
 const SNAPSHOT = /^snap-\d+$/;
@@ -866,6 +868,9 @@ async function startNode(userId) {
   await mkdir(ckbDir, { recursive: true });
   // A new node holds no channels, so it is checked from the start, even if its first start fails.
   if (created) await writeFile(join(baseDir, CHECKED_MARKER), "", { mode: 0o600 });
+  // A node made here has nothing from an older Fiber to migrate, and says so before Fiber first runs: if its
+  // first start then fails with a store begun, the retries don't each take a snapshot of it.
+  if (created) await writeFile(join(baseDir, UPGRADE_MARKER), "new", { mode: 0o600 });
   // A node from before the funding record gets one now; channels created before it began are judged without it.
   await startFundingRecord(userId);
   await createCkbKey(join(ckbDir, "key"));
@@ -889,10 +894,8 @@ async function startNode(userId) {
 async function spawnNode(userId, baseDir, port) {
   // Native Fiber 0.10.1 asks on stdin before its non-breaking Channel V2 store migration.
   // Snapshot while the node is stopped, and never answer unknown or breaking migrations affirmatively.
-  const upgradeMarker = join(baseDir, "keyway-fiber-0.10.1");
-  // A node whose first start failed has a store and no marker, and nothing to migrate: without this, every retry
-  // of it took another snapshot.
-  const upgradeBackup = await fileExists(join(baseDir, "fiber", "store")) && !await fileExists(upgradeMarker) && !await neverRan(baseDir)
+  const upgradeMarker = join(baseDir, UPGRADE_MARKER);
+  const upgradeBackup = await fileExists(join(baseDir, "fiber", "store")) && !await fileExists(upgradeMarker)
     ? await createSnapshot({ userId }) : undefined;
   const child = spawn(required("FNN_PATH", "/usr/local/bin/fnn"), [
     "-d", baseDir,
@@ -980,16 +983,6 @@ export async function clearEmptyIdentity(baseDir) {
   if (!file || file.size > 0) return false;
   await rm(path);
   return true;
-}
-
-/**
- * Whether this node has never finished a start: Fiber seals the CKB key the first time it runs, so a key still in
- * the plain form the host wrote means it never has. Such a node has nothing from an older Fiber to migrate.
- * Anything else, a missing key included, counts as having run.
- */
-export async function neverRan(baseDir) {
-  const text = await readFile(join(baseDir, "ckb", "key"), "utf8").catch((error) => { if (error?.code === "ENOENT") return undefined; throw error; });
-  return text !== undefined && /^[0-9a-f]{64}$/i.test(text.trim());
 }
 
 async function waitForRpc(port, child) {
@@ -1463,14 +1456,19 @@ export async function createSnapshot({
     await rm(join(root, `${name}.json`), { force: true });
     throw error;
   }
-  // Everything but the newest `keep` readable snapshots goes, and so does anything whose record can't be read
-  // (a record cut short, an archive left without one): those can never be restored and were never counted, so a
-  // node that kept failing to start piled them up until the disk was full.
-  const kept = new Set((await listSnapshots({ userId, root })).slice(-keep).map((snapshot) => snapshot.name));
-  kept.add(name);
-  for (const entry of await readdir(root)) {
-    const found = /^(snap-\d+)(\.enc|\.json)?$/.exec(entry);
-    if (found && !kept.has(found[1])) await rm(join(root, entry), { recursive: true, force: true });
+  // Everything but the newest `keep` readable snapshots goes. So does an encrypted archive whose record can't be
+  // read, or a record with no archive: those can never be opened and were never counted, so a node that kept
+  // failing to start piled them up until the disk was full. A snapshot in the older folder form is different: it
+  // can still be read without its record, so one that isn't listed is left alone.
+  const listed = (await listSnapshots({ userId, root })).map((snapshot) => snapshot.name);
+  const kept = new Set([...listed.slice(-keep), name]);
+  const entries = await readdir(root, { withFileTypes: true });
+  const folders = new Set(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name));
+  for (const entry of entries) {
+    const found = /^(snap-\d+)(\.enc|\.json)?$/.exec(entry.name);
+    if (!found || kept.has(found[1])) continue;
+    if (folders.has(found[1]) && !listed.includes(found[1])) continue;
+    await rm(join(root, entry.name), { recursive: true, force: true });
   }
   return { name, createdAt, bytes, digest: expected };
 }
