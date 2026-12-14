@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { cp, link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -9,6 +9,8 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 
 const USER_ID = /^[0-9a-f]{64}$/;
+// Written in a node's folder once it runs on Fiber 0.10.1 (or is made on it): no upgrade snapshot is needed again.
+const UPGRADE_MARKER = "keyway-fiber-0.10.1";
 // A node's keys: its CKB key (which Fiber seals with the secret-key password once it has run) and its identity key.
 const KEY_FILES = ["ckb/key", "fiber/sk"];
 const SNAPSHOT = /^snap-\d+$/;
@@ -866,9 +868,13 @@ async function startNode(userId) {
   await mkdir(ckbDir, { recursive: true });
   // A new node holds no channels, so it is checked from the start, even if its first start fails.
   if (created) await writeFile(join(baseDir, CHECKED_MARKER), "", { mode: 0o600 });
+  // A node made here has nothing from an older Fiber to migrate, and says so before Fiber first runs: if its
+  // first start then fails with a store begun, the retries don't each take a snapshot of it.
+  if (created) await writeFile(join(baseDir, UPGRADE_MARKER), "new", { mode: 0o600 });
   // A node from before the funding record gets one now; channels created before it began are judged without it.
   await startFundingRecord(userId);
   await createCkbKey(join(ckbDir, "key"));
+  if (await clearEmptyIdentity(baseDir)) console.error(`[managed-host] removed an empty identity key file for ${userId.slice(0, 8)}; Fiber will make one`);
   // The host may have begun shutting down while this admission waited, for room or for the steps above.
   if (shuttingDown) throw new Error("Managed host is shutting down");
   // Fiber 0.9.1 opens its store (<data dir>/fiber/store) and starts its network before its RPC answers, so a peer
@@ -888,7 +894,7 @@ async function startNode(userId) {
 async function spawnNode(userId, baseDir, port) {
   // Native Fiber 0.10.1 asks on stdin before its non-breaking Channel V2 store migration.
   // Snapshot while the node is stopped, and never answer unknown or breaking migrations affirmatively.
-  const upgradeMarker = join(baseDir, "keyway-fiber-0.10.1");
+  const upgradeMarker = join(baseDir, UPGRADE_MARKER);
   const upgradeBackup = await fileExists(join(baseDir, "fiber", "store")) && !await fileExists(upgradeMarker)
     ? await createSnapshot({ userId }) : undefined;
   const child = spawn(required("FNN_PATH", "/usr/local/bin/fnn"), [
@@ -946,12 +952,37 @@ export function approvedFiberMigration(message, backedUp) {
     && /Database migration required \(20260618120000 -> 20260925120000\), 1 pending migration\(s\)/.test(message);
 }
 
+/**
+ * Makes the node's CKB key unless it has one. The key is written beside its place and linked in, so a write cut
+ * short (a full disk) never leaves part of a key there. An empty file at its place holds no key: it is what such
+ * a write left behind before this was done, and it is replaced.
+ */
 export async function createCkbKey(path) {
+  const existing = await stat(path).catch((error) => { if (error?.code === "ENOENT") return undefined; throw error; });
+  if (existing && existing.size > 0) return;
+  if (existing) await rm(path);
+  const draft = `${path}.new-${randomBytes(6).toString("hex")}`;
   try {
-    await writeFile(path, randomBytes(32).toString("hex"), { flag: "wx", mode: 0o600 });
+    await writeFile(draft, randomBytes(32).toString("hex"), { flag: "wx", mode: 0o600 });
+    await link(draft, path);
   } catch (error) {
     if (error?.code !== "EEXIST") throw error;
+  } finally {
+    await rm(draft, { force: true });
   }
+}
+
+/**
+ * Fiber creates its identity key file (fiber/sk) and then writes it. A start that died in between (a full disk)
+ * leaves the file empty, and Fiber then refuses every later start with "invalid secret key data". An empty file
+ * holds no identity, so it is removed and Fiber makes one. True if one was removed.
+ */
+export async function clearEmptyIdentity(baseDir) {
+  const path = join(baseDir, "fiber", "sk");
+  const file = await stat(path).catch((error) => { if (error?.code === "ENOENT") return undefined; throw error; });
+  if (!file || file.size > 0) return false;
+  await rm(path);
+  return true;
 }
 
 async function waitForRpc(port, child) {
@@ -1417,11 +1448,27 @@ export async function createSnapshot({
     throw error;
   }
   const createdAt = new Date().toISOString();
-  await writeFile(join(root, `${name}.json`), JSON.stringify({ digest: expected, bytes, createdAt, format: 2, iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex") }), { mode: 0o600 });
-  for (const stale of (await listSnapshots({ userId, root })).slice(0, -keep)) {
-    await rm(join(root, stale.name), { recursive: true, force: true });
-    await rm(join(root, `${stale.name}.enc`), { force: true });
-    await rm(join(root, `${stale.name}.json`), { force: true });
+  try {
+    await writeFile(join(root, `${name}.json`), JSON.stringify({ digest: expected, bytes, createdAt, format: 2, iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex") }), { mode: 0o600 });
+  } catch (error) {
+    // Without its record the archive can't be opened: neither is kept.
+    await rm(target, { force: true });
+    await rm(join(root, `${name}.json`), { force: true });
+    throw error;
+  }
+  // Everything but the newest `keep` readable snapshots goes. So does an encrypted archive whose record can't be
+  // read, or a record with no archive: those can never be opened and were never counted, so a node that kept
+  // failing to start piled them up until the disk was full. A snapshot in the older folder form is different: it
+  // can still be read without its record, so one that isn't listed is left alone.
+  const listed = (await listSnapshots({ userId, root })).map((snapshot) => snapshot.name);
+  const kept = new Set([...listed.slice(-keep), name]);
+  const entries = await readdir(root, { withFileTypes: true });
+  const folders = new Set(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name));
+  for (const entry of entries) {
+    const found = /^(snap-\d+)(\.enc|\.json)?$/.exec(entry.name);
+    if (!found || kept.has(found[1])) continue;
+    if (folders.has(found[1]) && !listed.includes(found[1])) continue;
+    await rm(join(root, entry.name), { recursive: true, force: true });
   }
   return { name, createdAt, bytes, digest: expected };
 }
@@ -1499,7 +1546,8 @@ async function readSnapshotRecord(root, name) {
       ? record
       : undefined;
   } catch (error) {
-    if (error?.code === "ENOENT") return undefined;
+    // A record cut short by a full disk is no record.
+    if (error?.code === "ENOENT" || error instanceof SyntaxError) return undefined;
     throw error;
   }
 }

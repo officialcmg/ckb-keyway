@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   authorizationMatches,
+  clearEmptyIdentity,
   completeDatabaseOperation,
   createCkbKey,
   createSnapshot,
@@ -339,4 +340,79 @@ test("a sealed key copy opens to the same key files, only for its user and only 
   await mkdir(join(dataRoot, other, "ckb", "key"), { recursive: true });
   const listed = await listKeyBackups({ dataRoot, encryptionKey: ENCRYPTION_KEY });
   assert.deepEqual(listed, { users: [{ userId: USER, digest: early!.digest }], unreadable: 1 });
+});
+
+// On 2026-12-12 the host's disk filled. What follows is what that left behind, and what each start now does with it.
+
+test("a CKB key is written whole or not at all, and an empty key file is replaced", async (context) => {
+  const { dataDir } = await fixture(context);
+  const path = join(dataDir, "ckb", "key");
+  await createCkbKey(path);
+  const first = await readFile(path, "utf8");
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  // Nothing but the key is left beside it.
+  assert.deepEqual(await readdir(join(dataDir, "ckb")), ["key"]);
+  // A key that exists is never replaced.
+  await createCkbKey(path);
+  assert.equal(await readFile(path, "utf8"), first);
+  // A full disk left an empty file where the key belongs: it holds no key, so one is made.
+  await writeFile(path, "");
+  await createCkbKey(path);
+  assert.match(await readFile(path, "utf8"), /^[0-9a-f]{64}$/);
+  assert.deepEqual(await readdir(join(dataDir, "ckb")), ["key"]);
+});
+
+test("an empty identity key file is removed so Fiber can make one; a real one is never touched", async (context) => {
+  const { dataDir } = await fixture(context);
+  assert.equal(await clearEmptyIdentity(dataDir), false);
+  await mkdir(join(dataDir, "fiber"));
+  await writeFile(join(dataDir, "fiber", "sk"), "");
+  assert.equal(await clearEmptyIdentity(dataDir), true);
+  await assert.rejects(stat(join(dataDir, "fiber", "sk")), { code: "ENOENT" });
+  const identity = randomBytes(32);
+  await writeFile(join(dataDir, "fiber", "sk"), identity);
+  assert.equal(await clearEmptyIdentity(dataDir), false);
+  assert.deepEqual(await readFile(join(dataDir, "fiber", "sk")), identity);
+});
+
+test("a snapshot record cut short, or an archive without a record, stops nothing and is cleared by the next snapshot", async (context) => {
+  const { dataDir, root } = await fixture(context);
+  await createCkbKey(join(dataDir, "ckb", "key"));
+  await writeFile(join(dataDir, "fiber.db"), "channel-state");
+  const good = await createSnapshot({ userId: USER, dataDir, root, encryptionKey: ENCRYPTION_KEY });
+  // What a full disk leaves: a record of no bytes beside its archive, and an archive with no record at all.
+  await writeFile(join(root, "snap-1.json"), "");
+  await writeFile(join(root, "snap-1.enc"), randomBytes(64));
+  await writeFile(join(root, "snap-2.enc"), randomBytes(64));
+  assert.deepEqual((await listSnapshots({ userId: USER, root })).map((snapshot) => snapshot.name), [good.name]);
+
+  const next = await createSnapshot({ userId: USER, dataDir, root, encryptionKey: ENCRYPTION_KEY });
+  assert.deepEqual((await readdir(root)).sort(), [`${good.name}.enc`, `${good.name}.json`, `${next.name}.enc`, `${next.name}.json`].sort());
+  // Only the newest few readable snapshots are kept, however many attempts there were.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await createSnapshot({ userId: USER, dataDir, root, encryptionKey: ENCRYPTION_KEY, keep: 2 });
+  }
+  assert.equal((await readdir(root)).length, 4);
+  const [older, newer] = await listSnapshots({ userId: USER, root });
+  await restoreSnapshot({ userId: USER, dataDir, root, name: newer.name, encryptionKey: ENCRYPTION_KEY });
+  assert.ok(older.name < newer.name);
+});
+
+test("a snapshot in the older folder form is never cleared for a damaged record: it can still be read", async (context) => {
+  const { dataDir, root } = await fixture(context);
+  await createCkbKey(join(dataDir, "ckb", "key"));
+  await writeFile(join(dataDir, "fiber.db"), "channel-state");
+  // An old snapshot kept as a folder, whose record a full disk cut short.
+  await mkdir(join(root, "snap-5", "ckb"), { recursive: true });
+  await writeFile(join(root, "snap-5", "fiber.db"), "older channel-state");
+  await writeFile(join(root, "snap-5.json"), "");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await createSnapshot({ userId: USER, dataDir, root, encryptionKey: ENCRYPTION_KEY, keep: 2 });
+  }
+  assert.equal(await readFile(join(root, "snap-5", "fiber.db"), "utf8"), "older channel-state");
+  // The two newest readable snapshots, and the folder with its record.
+  assert.equal((await readdir(root)).length, 6);
 });

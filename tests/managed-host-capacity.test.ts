@@ -387,6 +387,51 @@ test("a user whose node runs in the browser is never given a hosted one, and a u
   assert.equal(await exists(join(root, "users", C)), !declined.declined);
 });
 
+test("a new node says before Fiber first runs that it has nothing to migrate, so a failed first start isn't followed by snapshots", async (context) => {
+  const { root, request, running, module } = await host(context);
+  const fnn = process.env.FNN_PATH;
+  const dir = join(root, "users", A);
+  // The first start of a brand-new node fails.
+  process.env.FNN_PATH = "/nonexistent/fnn";
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const started = request(A);
+  for (let second = 0; second < 70 && !(await exists(join(dir, "keyway-fiber-0.10.1"))); second++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    context.mock.timers.tick(1_000);
+  }
+  for (let second = 0; second < 70; second++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    context.mock.timers.tick(1_000);
+  }
+  assert.equal(await started, 502);
+  assert.equal(await readFile(join(dir, "keyway-fiber-0.10.1"), "utf8"), "new");
+  // Fiber had begun its store before it died, as on a full disk.
+  await mkdir(join(dir, "fiber", "store"), { recursive: true });
+  process.env.FNN_PATH = fnn;
+  context.mock.timers.tick(11 * 60_000);
+  assert.equal(await request(A), 200);
+  assert.deepEqual(running(), [A]);
+  assert.deepEqual(await module.listSnapshots({ userId: A }), []);
+  assert.equal(await readFile(join(dir, "keyway-fiber-0.10.1"), "utf8"), "ready");
+});
+
+test("a folder left half-made by a full disk, from before nodes were marked at creation, starts again", async (context) => {
+  const { root, request, running, module } = await host(context);
+  // What the full disk left for a brand-new node: the host's plain CKB key, a store Fiber had begun, an identity
+  // key file of no bytes, and no marker.
+  const dir = join(root, "users", A);
+  await mkdir(join(dir, "ckb"), { recursive: true });
+  await mkdir(join(dir, "fiber", "store"), { recursive: true });
+  await writeFile(join(dir, "ckb", "key"), "ab".repeat(32));
+  await writeFile(join(dir, "fiber", "sk"), "");
+  assert.equal(await request(A), 200);
+  assert.deepEqual(running(), [A]);
+  assert.equal(await exists(join(dir, "fiber", "sk")), false);
+  // It has a store and no marker, so one snapshot is taken, as for any node that might need migrating.
+  assert.equal((await module.listSnapshots({ userId: A })).length, 1);
+  assert.equal(await exists(join(dir, "keyway-fiber-0.10.1")), true);
+});
+
 test("with the disk nearly full no new node is created, existing nodes still start, and /readyz says so", async (context) => {
   const { root, module, request, running, withChannels } = await host(context);
   context.after(() => { delete process.env.KEYWAY_MANAGED_MIN_FREE_BYTES; });
