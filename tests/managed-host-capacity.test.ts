@@ -11,7 +11,8 @@ import type { AddressInfo } from "node:net";
 // its store there (fiber/store) and writes its pid; with a slow-start file it takes a while to answer, and with a
 // slow-stop file it takes a while to exit, writing a stopping file once asked to. With a fail-start file it exits at
 // once, before creating its store, noting it in failed-starts.
-// It writes the worker thread count it was given to worker-threads.
+// It writes the worker thread count it was given to worker-threads, and with a hold-start file it doesn't answer
+// until that file is removed.
 // Each start is logged to starts.log beside the data directories, and slow_call (or, with a slow-rpc file, any
 // call but list_channels) answers after 1.5s. With an advance-channels.json file, the channels become those once
 // list_channels has answered, as a peer moving a channel on would; with a drop-funding file, a funding submission
@@ -66,7 +67,11 @@ const server = createServer((request, response) => {
     setTimeout(() => response.end(JSON.stringify({ jsonrpc: "2.0", id, result })), slow ? 1_500 : 0);
   });
 });
-const listen = () => setTimeout(() => server.listen(port, "127.0.0.1"), existsSync(join(dir, "slow-start")) ? 1_500 : 0);
+const listen = () => {
+  // Held back until the hold-start file is taken away.
+  if (existsSync(join(dir, "hold-start"))) return setTimeout(listen, 25);
+  setTimeout(() => server.listen(port, "127.0.0.1"), existsSync(join(dir, "slow-start")) ? 1_500 : 0);
+};
 if (existsSync(join(dir, "needs-migration"))) {
   process.stderr.write("Database migration required (20260618120000 -> 20260925120000), 1 pending migration(s). Backup recommended.\\nContinue? [y/N] ");
   process.stdin.once("data", (answer) => {
@@ -572,12 +577,16 @@ test("after a restart, nodes with channels start a few at a time, not all at onc
   const users = ["1", "2", "3", "4"].map((digit) => digit.repeat(64));
   for (const user of users) {
     await markedNode(user);
-    // Each takes a second and a half to come up.
-    await writeFile(join(root, "users", user, "slow-start"), "");
+    // None comes up until it is let go.
+    await writeFile(join(root, "users", user, "hold-start"), "");
   }
   const booted = module.startKnownNodes(users);
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
-  assert.equal((await starts()).length, 2);
+  for (let wait = 0; wait < 400 && (await starts()).length < 2; wait++) await new Promise((resolve) => setTimeout(resolve, 25));
+  // Two have been started and wait to come up; the other two are not started while they do.
+  await new Promise((resolve) => setTimeout(resolve, 750));
+  assert.deepEqual((await starts()).sort(), users.slice(0, 2));
+  assert.deepEqual(running(), []);
+  for (const user of users) await rm(join(root, "users", user, "hold-start"));
   await booted;
   assert.deepEqual(running(), users);
   assert.equal((await starts()).length, 4);
