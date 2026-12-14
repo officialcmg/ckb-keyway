@@ -11,6 +11,8 @@ import type { AddressInfo } from "node:net";
 // its store there (fiber/store) and writes its pid; with a slow-start file it takes a while to answer, and with a
 // slow-stop file it takes a while to exit, writing a stopping file once asked to. With a fail-start file it exits at
 // once, before creating its store, noting it in failed-starts.
+// It writes the worker thread count it was given to worker-threads, and with a hold-start file it doesn't answer
+// until that file is removed.
 // Each start is logged to starts.log beside the data directories, and slow_call (or, with a slow-rpc file, any
 // call but list_channels) answers after 1.5s. With an advance-channels.json file, the channels become those once
 // list_channels has answered, as a peer moving a channel on would; with a drop-funding file, a funding submission
@@ -27,6 +29,7 @@ mkdirSync(join(dir, "fiber", "store"), { recursive: true });
 const port = Number(args.find((arg) => arg.startsWith("--rpc-listening-addr=")).split(":").pop());
 const parent = process.ppid;
 writeFileSync(join(dir, "pid"), String(process.pid));
+writeFileSync(join(dir, "worker-threads"), String(process.env.TOKIO_WORKER_THREADS));
 appendFileSync(join(dir, "..", "starts.log"), dir.split("/").pop() + "\\n");
 setInterval(() => { try { process.kill(parent, 0); } catch { process.exit(0); } }, 500);
 process.on("SIGTERM", () => {
@@ -64,7 +67,11 @@ const server = createServer((request, response) => {
     setTimeout(() => response.end(JSON.stringify({ jsonrpc: "2.0", id, result })), slow ? 1_500 : 0);
   });
 });
-const listen = () => setTimeout(() => server.listen(port, "127.0.0.1"), existsSync(join(dir, "slow-start")) ? 1_500 : 0);
+const listen = () => {
+  // Held back until the hold-start file is taken away.
+  if (existsSync(join(dir, "hold-start"))) return setTimeout(listen, 25);
+  setTimeout(() => server.listen(port, "127.0.0.1"), existsSync(join(dir, "slow-start")) ? 1_500 : 0);
+};
 if (existsSync(join(dir, "needs-migration"))) {
   process.stderr.write("Database migration required (20260618120000 -> 20260925120000), 1 pending migration(s). Backup recommended.\\nContinue? [y/N] ");
   process.stdin.once("data", (answer) => {
@@ -560,6 +567,70 @@ test("after a restart, nodes with channels start before nodes never checked", as
   const order = await starts();
   assert.ok(order.includes(F), order.join(","));
   assert.ok(!order.includes(unchecked[1]) || order.indexOf(F) < order.indexOf(unchecked[1]), order.join(","));
+});
+
+test("after a restart, nodes with channels start a few at a time, not all at once", async (context) => {
+  const { module, root, running, markedNode, starts } = await host(context);
+  process.env.KEYWAY_MANAGED_MAX_NODES = "4";
+  process.env.KEYWAY_MANAGED_BOOT_TOGETHER = "2";
+  context.after(() => { delete process.env.KEYWAY_MANAGED_BOOT_TOGETHER; });
+  const users = ["1", "2", "3", "4"].map((digit) => digit.repeat(64));
+  for (const user of users) {
+    await markedNode(user);
+    // None comes up until it is let go.
+    await writeFile(join(root, "users", user, "hold-start"), "");
+  }
+  const booted = module.startKnownNodes(users);
+  for (let wait = 0; wait < 400 && (await starts()).length < 2; wait++) await new Promise((resolve) => setTimeout(resolve, 25));
+  // Two have been started and wait to come up; the other two are not started while they do.
+  await new Promise((resolve) => setTimeout(resolve, 750));
+  assert.deepEqual((await starts()).sort(), users.slice(0, 2));
+  assert.deepEqual(running(), []);
+  for (const user of users) await rm(join(root, "users", user, "hold-start"));
+  await booted;
+  assert.deepEqual(running(), users);
+  assert.equal((await starts()).length, 4);
+});
+
+test("the retry of a failed start waits its turn with the other starts", async (context) => {
+  const { module, root, running, markedNode, starts } = await host(context);
+  process.env.KEYWAY_MANAGED_MAX_NODES = "4";
+  process.env.KEYWAY_MANAGED_BOOT_TOGETHER = "1";
+  context.after(() => { delete process.env.KEYWAY_MANAGED_BOOT_TOGETHER; });
+  const [failing, held] = ["1", "2"].map((digit) => digit.repeat(64));
+  await markedNode(failing);
+  await markedNode(held);
+  await writeFile(join(root, "users", failing, "fail-start"), "");
+  await writeFile(join(root, "users", held, "hold-start"), "");
+  const failures = async () => (await readFile(join(root, "users", failing, "failed-starts"), "utf8").catch(() => "")).length;
+  const booted = module.startKnownNodes([failing, held]);
+  for (let wait = 0; wait < 400 && !(await starts()).includes(held); wait++) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(await failures(), 1);
+  // The second node holds the only place. The first is due again after a second, and waits for it.
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  assert.equal(await failures(), 1);
+  await rm(join(root, "users", failing, "fail-start"));
+  await rm(join(root, "users", held, "hold-start"));
+  await booted;
+  for (let wait = 0; wait < 400 && running().length < 2; wait++) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(running(), [failing, held]);
+});
+
+test("each node is given a fixed number of worker threads, whatever the host's CPU count", async (context) => {
+  const { root, request } = await host(context);
+  process.env.KEYWAY_MANAGED_MAX_NODES = "3";
+  const before = process.env.TOKIO_WORKER_THREADS;
+  context.after(() => { if (before === undefined) delete process.env.TOKIO_WORKER_THREADS; else process.env.TOKIO_WORKER_THREADS = before; });
+  delete process.env.TOKIO_WORKER_THREADS;
+  assert.equal(await request(A), 200);
+  assert.equal(await readFile(join(root, "users", A, "worker-threads"), "utf8"), "4");
+  // A count set on the host is passed on; one that isn't a count is not.
+  process.env.TOKIO_WORKER_THREADS = "2";
+  assert.equal(await request(B), 200);
+  assert.equal(await readFile(join(root, "users", B, "worker-threads"), "utf8"), "2");
+  process.env.TOKIO_WORKER_THREADS = "many";
+  assert.equal(await request(C), 200);
+  assert.equal(await readFile(join(root, "users", C, "worker-threads"), "utf8"), "4");
 });
 
 test("a node with channels takes the place of a just-used node without channels", async (context) => {

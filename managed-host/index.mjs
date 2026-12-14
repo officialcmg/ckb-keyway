@@ -62,6 +62,14 @@ const CHANNEL_SETUP = new Set(["connect_peer", "open_channel", "open_channel_wit
 // about 100 MB, so no new node is created with less free space than this (KEYWAY_MANAGED_MIN_FREE_BYTES).
 const MIN_FREE_BYTES = 512 * 1024 * 1024;
 const DISK_CHECK_MS = 60_000;
+// Fiber starts one worker thread for every CPU the host may use, and the host's container allows a fixed number of
+// threads in all. On a host given many CPUs the nodes together ask for more than that, and none can start. So each
+// node gets this many worker threads whatever the CPU count (TOKIO_WORKER_THREADS overrides it).
+const NODE_WORKER_THREADS = 4;
+// This many offline nodes are started together (KEYWAY_MANAGED_BOOT_TOGETHER), after a restart and when failed
+// starts are tried again: a starting node needs more of the host than a running one, and starting them all at once
+// starves them. A start a user asks for doesn't wait for a place.
+const BOOT_TOGETHER = 8;
 const RESTART_BASE_MS = 1_000;
 const RESTART_MAX_MS = 60_000;
 const RESTART_STABLE_MS = 60_000;
@@ -78,6 +86,9 @@ const failedStarts = new Map();
 const setups = new Map();
 const submitting = new Map();
 let bootTimer;
+// Starts of offline nodes under way, and those waiting their turn (see withRestartPlace).
+let restartsRunning = 0;
+const restartsWaiting = [];
 // When each user's queue of requests last went busy after an idle spell, and when it last went idle.
 const busySince = new Map();
 const idleSince = new Map();
@@ -759,8 +770,8 @@ function channelsSnapshot(channels) {
 }
 
 /**
- * Starts the nodes that may hold channels after a restart, marked ones first: as many as fit together, then
- * the rest one at a time, each taking the place of a node found to hold none. Every other node starts on its
+ * Starts the nodes that may hold channels after a restart, marked ones first: as many as fit, a few at a time,
+ * then the rest one at a time, each taking the place of a node found to hold none. Every other node starts on its
  * user's next request, so leftover nodes can't hold up the ones with channels. A node that fails to start is
  * retried until it runs (see superviseNode), and counts as offline meanwhile.
  */
@@ -778,6 +789,7 @@ export async function startKnownNodes(users) {
   ];
   for (const userId of withChannels) if (!offline.has(userId)) offline.set(userId, {});
   booting = false;
+  // They take their places in this order, a few at a time (see restartNode).
   await Promise.all(withChannels.slice(0, maxNodes()).map(restartNode));
   for (const userId of withChannels.slice(maxNodes())) await restartNode(userId);
 }
@@ -814,17 +826,34 @@ function superviseNode(userId) {
   entry.timer.unref?.();
 }
 
-/** Starts an offline node unless it no longer needs to run: retired, or found to hold no channels. */
+/** Runs a start of an offline node in one of the places for them, waiting in turn for one to come free. */
+async function withRestartPlace(run) {
+  if (restartsRunning >= bootTogether()) await new Promise((resolve) => restartsWaiting.push(resolve));
+  else restartsRunning++;
+  try {
+    return await run();
+  } finally {
+    // The place goes straight to the next in line, if there is one.
+    const next = restartsWaiting.shift();
+    if (next) next();
+    else restartsRunning--;
+  }
+}
+
+/**
+ * Starts an offline node unless it no longer needs to run: retired, or found to hold no channels. Only a few of
+ * these run together, first come first served, whether after a restart or as the retry of a failed start.
+ */
 async function restartNode(userId) {
   try {
-    await withUserOperation(userId, async () => {
+    await withRestartPlace(() => withUserOperation(userId, async () => {
       if (shuttingDown) return;
       if (nodes.has(userId) || await isRetired(userId) || !(await mayHoldChannels(userId))) {
         restarts.delete(userId);
         return forgetOffline(userId);
       }
       await ensureNode(userId, { provision: false });
-    });
+    }));
   } catch (error) {
     logError(error);
     // Whatever failed, an offline node is tried again (a failed start has already scheduled it).
@@ -904,7 +933,7 @@ async function spawnNode(userId, baseDir, port) {
     "--fiber-announce-listening-addr=false",
     `--rpc-listening-addr=127.0.0.1:${port}`,
     `--ckb-node-rpc-url=${process.env.CKB_NODE_RPC_URL ?? "https://testnet.ckbapp.dev/"}`,
-  ], { env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+  ], { env: { ...process.env, TOKIO_WORKER_THREADS: String(nodeWorkerThreads()) }, stdio: ["pipe", "pipe", "pipe"] });
   child.stdin.on("error", logError);
   let startupText = "";
   child.stdout.on("data", (chunk) => process.stdout.write(`[fnn:${userId.slice(0, 8)}] ${chunk}`));
@@ -1594,6 +1623,19 @@ async function filesIn(directory, prefix = "") {
     else if (entry.isFile()) files.push(relative);
   }
   return files;
+}
+
+function positiveInteger(value, fallback) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : fallback;
+}
+
+function nodeWorkerThreads() {
+  return positiveInteger(process.env.TOKIO_WORKER_THREADS, NODE_WORKER_THREADS);
+}
+
+function bootTogether() {
+  return positiveInteger(process.env.KEYWAY_MANAGED_BOOT_TOGETHER, BOOT_TOGETHER);
 }
 
 function maxNodes() {
