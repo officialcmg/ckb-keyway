@@ -15,12 +15,19 @@ const CKB = 100_000_000n;
 const MIN_SHUTDOWN_FEE = CKB;
 
 /**
- * The CKB Fiber reserves on one side of a token channel, as fiber-lib v0.9.1 `reserved_capacity` works it out: the
- * occupied capacity of a cell under the shutdown lock (at least 57 bytes of args) with the token's type and 16 bytes
- * of data, plus the minimum shutdown fee.
+ * The commitment lock's args in the longest form Fiber uses: 58 bytes for a channel with the feature byte (every
+ * channel Fiber 0.10.1 opens with a peer that supports it), 57 for an older channel.
+ */
+const COMMITMENT_LOCK_ARGS = 58;
+
+/**
+ * The most CKB Fiber reserves on one side of a token channel, as fiber-lib v0.10.1 `reserved_capacity` works it
+ * out: the occupied capacity of a cell under the shutdown lock (with args at least as long as the commitment
+ * lock's) with the token's type and 16 bytes of data, plus the minimum shutdown fee. A channel without the feature
+ * byte reserves 1 CKB less.
  */
 export function tokenChannelReservedCkb(udtTypeScript: FiberScript, shutdownScript?: FiberScript | null): bigint {
-  const lockArgs = Math.max(57, shutdownScript ? ccc.bytesFrom(shutdownScript.args).length : 0);
+  const lockArgs = Math.max(COMMITMENT_LOCK_ARGS, shutdownScript ? ccc.bytesFrom(shutdownScript.args).length : 0);
   const bytes = 8 + (32 + 1 + lockArgs) + (32 + 1 + ccc.bytesFrom(udtTypeScript.args).length) + 16;
   return BigInt(bytes) * CKB + MIN_SHUTDOWN_FEE;
 }

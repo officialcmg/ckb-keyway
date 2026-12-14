@@ -146,13 +146,17 @@ test("the SDK refuses a funding preview that takes more than the app asked Fiber
 
   const rusd = { code_hash: `0x${"aa".repeat(32)}`, hash_type: "type", args: `0x${"cd".repeat(32)}` };
   const shutdown = { code_hash: `0x${"bb".repeat(32)}`, hash_type: "type", args: `0x${"01".repeat(22)}` };
-  // 8 capacity + 90 lock (57-byte args at least) + 65 type + 16 data, plus Fiber's 1 CKB minimum shutdown fee.
-  assert.equal(tokenChannelReservedCkb(rusd, shutdown), 180n * CKB);
+  // 8 capacity + 91 lock (58-byte args at least, the commitment lock's with its feature byte) + 65 type + 16 data,
+  // plus Fiber's 1 CKB minimum shutdown fee. Fiber 0.10.1 reserves exactly this for a channel with the feature
+  // byte, which is every channel it opens with a current peer; one without it reserves 180.
+  assert.equal(tokenChannelReservedCkb(rusd, shutdown), 181n * CKB);
   const token = { fundingAmount: 20n, udtTypeScript: rusd, shutdownScript: shutdown };
+  refuseFundingBeyondRequest({ amountCkb: "181", token: { amount: "20" } }, token);
+  assert.throws(() => refuseFundingBeyondRequest({ amountCkb: "181.00000001", token: { amount: "20" } }, token), /more CKB than a token channel reserves/);
   refuseFundingBeyondRequest({ amountCkb: "180", token: { amount: "20" } }, token);
   assert.throws(() => refuseFundingBeyondRequest({ amountCkb: "180", token: { amount: "21" } }, token), /more of the token/);
   assert.throws(() => refuseFundingBeyondRequest({ amountCkb: "180" }, token), /more of the token/);
-  assert.throws(() => refuseFundingBeyondRequest({ amountCkb: "180.1", token: { amount: "20" } }, token), /more CKB than a token channel reserves/);
+  assert.throws(() => refuseFundingBeyondRequest({ amountCkb: "181.1", token: { amount: "20" } }, token), /more CKB than a token channel reserves/);
   // Change under the token's script, when that script could keep it, is more than the app asked for.
   assert.throws(() => refuseFundingBeyondRequest({ amountCkb: "180", token: { amount: "20" }, heldUnderScriptsCkb: "800" }, token), /under the token's script/);
 });
