@@ -62,6 +62,13 @@ const CHANNEL_SETUP = new Set(["connect_peer", "open_channel", "open_channel_wit
 // about 100 MB, so no new node is created with less free space than this (KEYWAY_MANAGED_MIN_FREE_BYTES).
 const MIN_FREE_BYTES = 512 * 1024 * 1024;
 const DISK_CHECK_MS = 60_000;
+// Fiber starts one worker thread for every CPU the host may use, and the host's container allows a fixed number of
+// threads in all. On a host given many CPUs the nodes together ask for more than that, and none can start. So each
+// node gets this many worker threads whatever the CPU count (TOKIO_WORKER_THREADS overrides it).
+const NODE_WORKER_THREADS = 4;
+// After a restart this many nodes start together (KEYWAY_MANAGED_BOOT_TOGETHER); a starting node needs more of the
+// host than a running one, and starting them all at once starves them.
+const BOOT_TOGETHER = 8;
 const RESTART_BASE_MS = 1_000;
 const RESTART_MAX_MS = 60_000;
 const RESTART_STABLE_MS = 60_000;
@@ -759,8 +766,8 @@ function channelsSnapshot(channels) {
 }
 
 /**
- * Starts the nodes that may hold channels after a restart, marked ones first: as many as fit together, then
- * the rest one at a time, each taking the place of a node found to hold none. Every other node starts on its
+ * Starts the nodes that may hold channels after a restart, marked ones first: as many as fit, a few at a time,
+ * then the rest one at a time, each taking the place of a node found to hold none. Every other node starts on its
  * user's next request, so leftover nodes can't hold up the ones with channels. A node that fails to start is
  * retried until it runs (see superviseNode), and counts as offline meanwhile.
  */
@@ -778,7 +785,11 @@ export async function startKnownNodes(users) {
   ];
   for (const userId of withChannels) if (!offline.has(userId)) offline.set(userId, {});
   booting = false;
-  await Promise.all(withChannels.slice(0, maxNodes()).map(restartNode));
+  const first = withChannels.slice(0, maxNodes());
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(bootTogether(), first.length) }, async () => {
+    while (next < first.length) await restartNode(first[next++]);
+  }));
   for (const userId of withChannels.slice(maxNodes())) await restartNode(userId);
 }
 
@@ -904,7 +915,7 @@ async function spawnNode(userId, baseDir, port) {
     "--fiber-announce-listening-addr=false",
     `--rpc-listening-addr=127.0.0.1:${port}`,
     `--ckb-node-rpc-url=${process.env.CKB_NODE_RPC_URL ?? "https://testnet.ckbapp.dev/"}`,
-  ], { env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+  ], { env: { ...process.env, TOKIO_WORKER_THREADS: String(nodeWorkerThreads()) }, stdio: ["pipe", "pipe", "pipe"] });
   child.stdin.on("error", logError);
   let startupText = "";
   child.stdout.on("data", (chunk) => process.stdout.write(`[fnn:${userId.slice(0, 8)}] ${chunk}`));
@@ -1594,6 +1605,19 @@ async function filesIn(directory, prefix = "") {
     else if (entry.isFile()) files.push(relative);
   }
   return files;
+}
+
+function positiveInteger(value, fallback) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : fallback;
+}
+
+function nodeWorkerThreads() {
+  return positiveInteger(process.env.TOKIO_WORKER_THREADS, NODE_WORKER_THREADS);
+}
+
+function bootTogether() {
+  return positiveInteger(process.env.KEYWAY_MANAGED_BOOT_TOGETHER, BOOT_TOGETHER);
 }
 
 function maxNodes() {

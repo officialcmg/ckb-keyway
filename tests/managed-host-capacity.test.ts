@@ -11,6 +11,7 @@ import type { AddressInfo } from "node:net";
 // its store there (fiber/store) and writes its pid; with a slow-start file it takes a while to answer, and with a
 // slow-stop file it takes a while to exit, writing a stopping file once asked to. With a fail-start file it exits at
 // once, before creating its store, noting it in failed-starts.
+// It writes the worker thread count it was given to worker-threads.
 // Each start is logged to starts.log beside the data directories, and slow_call (or, with a slow-rpc file, any
 // call but list_channels) answers after 1.5s. With an advance-channels.json file, the channels become those once
 // list_channels has answered, as a peer moving a channel on would; with a drop-funding file, a funding submission
@@ -27,6 +28,7 @@ mkdirSync(join(dir, "fiber", "store"), { recursive: true });
 const port = Number(args.find((arg) => arg.startsWith("--rpc-listening-addr=")).split(":").pop());
 const parent = process.ppid;
 writeFileSync(join(dir, "pid"), String(process.pid));
+writeFileSync(join(dir, "worker-threads"), String(process.env.TOKIO_WORKER_THREADS));
 appendFileSync(join(dir, "..", "starts.log"), dir.split("/").pop() + "\\n");
 setInterval(() => { try { process.kill(parent, 0); } catch { process.exit(0); } }, 500);
 process.on("SIGTERM", () => {
@@ -560,6 +562,42 @@ test("after a restart, nodes with channels start before nodes never checked", as
   const order = await starts();
   assert.ok(order.includes(F), order.join(","));
   assert.ok(!order.includes(unchecked[1]) || order.indexOf(F) < order.indexOf(unchecked[1]), order.join(","));
+});
+
+test("after a restart, nodes with channels start a few at a time, not all at once", async (context) => {
+  const { module, root, running, markedNode, starts } = await host(context);
+  process.env.KEYWAY_MANAGED_MAX_NODES = "4";
+  process.env.KEYWAY_MANAGED_BOOT_TOGETHER = "2";
+  context.after(() => { delete process.env.KEYWAY_MANAGED_BOOT_TOGETHER; });
+  const users = ["1", "2", "3", "4"].map((digit) => digit.repeat(64));
+  for (const user of users) {
+    await markedNode(user);
+    // Each takes a second and a half to come up.
+    await writeFile(join(root, "users", user, "slow-start"), "");
+  }
+  const booted = module.startKnownNodes(users);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.equal((await starts()).length, 2);
+  await booted;
+  assert.deepEqual(running(), users);
+  assert.equal((await starts()).length, 4);
+});
+
+test("each node is given a fixed number of worker threads, whatever the host's CPU count", async (context) => {
+  const { root, request } = await host(context);
+  process.env.KEYWAY_MANAGED_MAX_NODES = "3";
+  const before = process.env.TOKIO_WORKER_THREADS;
+  context.after(() => { if (before === undefined) delete process.env.TOKIO_WORKER_THREADS; else process.env.TOKIO_WORKER_THREADS = before; });
+  delete process.env.TOKIO_WORKER_THREADS;
+  assert.equal(await request(A), 200);
+  assert.equal(await readFile(join(root, "users", A, "worker-threads"), "utf8"), "4");
+  // A count set on the host is passed on; one that isn't a count is not.
+  process.env.TOKIO_WORKER_THREADS = "2";
+  assert.equal(await request(B), 200);
+  assert.equal(await readFile(join(root, "users", B, "worker-threads"), "utf8"), "2");
+  process.env.TOKIO_WORKER_THREADS = "many";
+  assert.equal(await request(C), 200);
+  assert.equal(await readFile(join(root, "users", C, "worker-threads"), "utf8"), "4");
 });
 
 test("a node with channels takes the place of a just-used node without channels", async (context) => {
