@@ -47,3 +47,5 @@ export function openKeyBackup(input: { userId: string; sealed: string; encryptio
 export function listKeyBackups(input?: { dataRoot?: string; encryptionKey?: Buffer }): Promise<{ users: Array<{ userId: string; digest: string }>; unreadable: number }>;
 export function failureStatus(error: unknown): number;
 export function declineUser(userId: string): Promise<{ declined: boolean }>;
+export function clearEmptyIdentity(baseDir: string): Promise<boolean>;
+export function neverRan(baseDir: string): Promise<boolean>;

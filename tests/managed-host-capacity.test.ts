@@ -192,6 +192,9 @@ test("a V2 upgrade snapshots a stopped existing store before confirming the know
   const h = await host(context);
   const dir = join(h.root, "users", A);
   await mkdir(join(dir, "fiber", "store"), { recursive: true });
+  // A node that ran on the older Fiber has a CKB key Fiber sealed (a version byte, salt, nonce and ciphertext).
+  await mkdir(join(dir, "ckb"), { recursive: true });
+  await writeFile(join(dir, "ckb", "key"), Buffer.concat([Buffer.from([0]), Buffer.alloc(76, 7)]));
   await writeFile(join(dir, "needs-migration"), "");
   assert.equal(await h.request(A), 200);
   assert.equal(await readFile(join(dir, "migrated"), "utf8"), "yes");
@@ -385,6 +388,23 @@ test("a user whose node runs in the browser is never given a hosted one, and a u
   const [started, declined] = await Promise.all([request(C), module.withUserOperation(C, () => module.declineUser(C))]);
   assert.equal(started === 200, !declined.declined);
   assert.equal(await exists(join(root, "users", C)), !declined.declined);
+});
+
+test("a node whose first start died on a full disk starts cleanly the next time, without a snapshot on every retry", async (context) => {
+  const { root, request, running } = await host(context);
+  // What the full disk left for a brand-new node: the host's plain CKB key, a store Fiber had begun, an identity
+  // key file of no bytes, and no marker that the start ever finished.
+  const dir = join(root, "users", A);
+  await mkdir(join(dir, "ckb"), { recursive: true });
+  await mkdir(join(dir, "fiber", "store"), { recursive: true });
+  await writeFile(join(dir, "ckb", "key"), "ab".repeat(32));
+  await writeFile(join(dir, "fiber", "sk"), "");
+  assert.equal(await request(A), 200);
+  assert.deepEqual(running(), [A]);
+  assert.equal(await exists(join(dir, "fiber", "sk")), false);
+  // It never ran, so there was nothing to keep a copy of before starting it.
+  assert.equal(await exists(join(root, "backups", A)), false);
+  assert.equal(await exists(join(dir, "keyway-fiber-0.10.1")), true);
 });
 
 test("with the disk nearly full no new node is created, existing nodes still start, and /readyz says so", async (context) => {
