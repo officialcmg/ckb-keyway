@@ -64,10 +64,24 @@ export type ChannelOpening = {
   withReserve: boolean;
   /** The CKB the reserve sends when `withReserve`: more for a token channel's than for a CKB channel's. */
   reserve?: bigint;
+  /** The token of the channel being opened, known from the start of the open. */
+  token?: FiberScript;
   request?: FundingRequest;
   /** The caller's progress callback, told when the preview is shown and once it is approved. */
   progress?: (stage: "confirming" | "signing") => void;
 };
+
+/**
+ * For a token channel's open, works out the fee reserve at the moment the funding is shown for approval. A hosted
+ * node's key is swept by the server, which keeps a token channel's larger reserve only once the node lists the
+ * channel; by the time a funding is shown it does, so what `shortfall` reads then can no longer be swept away
+ * before the channel opens. A CKB channel's open is left as it was decided.
+ */
+export async function decideTokenReserve(opening: ChannelOpening | undefined, shortfall: (token: FiberScript) => Promise<bigint>): Promise<void> {
+  if (!opening?.token) return;
+  opening.reserve = await shortfall(opening.token);
+  opening.withReserve = opening.reserve > 0n;
+}
 
 /**
  * Runs one channel open at a time. A funding preview is checked against, and shown with, the open in progress, so

@@ -87,25 +87,29 @@ export function waitingOnChain(channel: ChannelState): boolean {
  * and so does a force-closed channel without a verdict, whose claim the reserve pays for.
  */
 export function needsFeeReserve(channels: ChannelState[], finishedOnChain: readonly FinishedOnChain[] = []): boolean {
-  const settledOnChain = (channel: ChannelState) => {
-    const id = channelKey(channel.channel_id);
-    const outPoint = outPointKey(channel.channel_outpoint);
-    const closing = closedBy(channel);
-    return id !== undefined && outPoint !== undefined && closing !== undefined
-      && finishedOnChain.some((item) => Boolean(item.finished) && item.channelId === id && item.fundingOutPoint === outPoint && item.closingTx === closing);
-  };
-  return channels.some((channel) => !channelFinished(channel) && !settledOnChain(channel));
+  return channels.some((channel) => stillNeedsReserve(channel, finishedOnChain));
+}
+
+/** A channel that isn't finished, by the node's word or by the watchtower's verdict for this very close. */
+function stillNeedsReserve(channel: ChannelState, finishedOnChain: readonly FinishedOnChain[]): boolean {
+  if (channelFinished(channel)) return false;
+  const id = channelKey(channel.channel_id);
+  const outPoint = outPointKey(channel.channel_outpoint);
+  const closing = closedBy(channel);
+  return !(id !== undefined && outPoint !== undefined && closing !== undefined
+    && finishedOnChain.some((item) => Boolean(item.finished) && item.channelId === id && item.fundingOutPoint === outPoint && item.closingTx === closing));
 }
 
 /**
  * The reserve a sweep leaves on the key while one is needed: the plain one, or, while any channel that isn't
- * finished is a token channel, the largest of those channels' token reserves.
+ * finished is a token channel, the largest of those channels' token reserves. Finished is judged as
+ * `needsFeeReserve` judges it, so a force-closed token channel the watchtower found settled no longer counts.
  */
-export function feeReserveFor(channels: Array<ChannelState & { funding_udt_type_script?: unknown }>): bigint {
+export function feeReserveFor(channels: Array<ChannelState & { funding_udt_type_script?: unknown }>, finishedOnChain: readonly FinishedOnChain[] = []): bigint {
   let reserve = FEE_RESERVE;
   for (const channel of channels) {
     const type = channel.funding_udt_type_script as { args?: unknown } | null | undefined;
-    if (!type || channelFinished(channel)) continue;
+    if (!type || !stillNeedsReserve(channel, finishedOnChain)) continue;
     // A script that can't be read is counted at the longest args a movable token has.
     const args = typeof type.args === "string" && /^0x([0-9a-f]{2})*$/i.test(type.args) ? type.args : `0x${"00".repeat(36)}`;
     reserve = ccc.numMax(reserve, tokenFeeReserve({ args }));

@@ -44,7 +44,7 @@ import { serializeCccTransactionForRpc } from "./ccc-transaction";
 import { fundingLockCellDeps, FUNDING_LOCK_KNOWN_SCRIPTS, type KeyWayRecovery } from "./account-lock";
 import { getLockBalance } from "./ckb-balance";
 import { toKeyWayError } from "./keyway-error";
-import { createChannelOpenings, refuseFundingBeyondRequest, type ChannelOpening } from "./funding-limit";
+import { createChannelOpenings, refuseFundingBeyondRequest, type ChannelOpening, decideTokenReserve } from "./funding-limit";
 import { createFeeReserve, FEE_RESERVE } from "./fee-reserve";
 
 type ManagedStatus = {
@@ -73,10 +73,14 @@ export function createManagedKeyWay(options: {
   const fundingSigner = new RemoteCkbSigner(
     options.authToken,
     options.ckbPublicKey,
-    (preview) => {
+    async (preview) => {
       const opening = openings.current();
       // The account's share may not exceed what the app asked Fiber for, whatever the peer did to the transaction.
       refuseFundingBeyondRequest(preview, opening?.request);
+      // A token channel's reserve is worked out here, not before the open began: by now the node lists the
+      // channel, so the server's sweeps of the node's key keep the token reserve (managed-node.ts), and what the
+      // key holds can no longer be swept away between this reading and the channel opening.
+      await decideTokenReserve(opening, (token) => feeReserve.tokenShortfall(token));
       return options.approveFiberChannelOpen({
         ...preview,
         ...(opening?.peer ? { peer: opening.peer } : {}),
@@ -166,8 +170,10 @@ export function createManagedKeyWay(options: {
   }
   async function openFundedChannelNow(opening: ChannelOpening, params: KeyWayFundingParams) {
     opening.peer = params.pubkey;
-    // A token channel's claim needs more CKB on the node's key than a CKB channel's (fee-reserve.ts).
-    opening.reserve = params.funding_udt_type_script ? await feeReserve.tokenShortfall(params.funding_udt_type_script) : await feeReserve.needed() ? FEE_RESERVE : 0n;
+    opening.token = params.funding_udt_type_script;
+    // A token channel's claim needs more CKB on the node's key than a CKB channel's (fee-reserve.ts): its
+    // reserve is worked out when the funding is shown for approval.
+    opening.reserve = opening.token ? 0n : await feeReserve.needed() ? FEE_RESERVE : 0n;
     opening.withReserve = opening.reserve > 0n;
     const funding = await resolveExternalFunding(undefined);
     opening.request = { fundingAmount: BigInt(params.funding_amount), udtTypeScript: params.funding_udt_type_script, shutdownScript: funding.shutdownScript };

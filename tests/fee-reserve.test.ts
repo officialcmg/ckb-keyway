@@ -653,3 +653,83 @@ test("opening a token channel sends what the node's key is missing of the token 
   assert.equal(await shortfall([TOKEN_FEE_RESERVE], flagged), FEE_RESERVE, "a 32-byte token's reserve is short of this token's claim");
   assert.equal(await shortfall([208n * CKB], flagged), 0n);
 });
+
+test("a force-closed token channel the watchtower found settled no longer raises the reserve a sweep keeps", async () => {
+  const { feeReserveFor, TOKEN_FEE_RESERVE } = await import("../src/sdk/browser/fee-reserve.ts");
+  const rusd = { code_hash: `0x${"11".repeat(32)}`, hash_type: "type", args: `0x${"22".repeat(32)}` };
+  const open = listed("CHANNEL_READY", undefined, `0x${"0c".repeat(32)}`, `0x${"0e".repeat(32)}00000000`);
+  // Fiber's browser node keeps WAITING_ONCHAIN_SETTLEMENT on a force-closed channel for good.
+  const closedToken = { ...listed("CLOSED", WAITING), funding_udt_type_script: rusd };
+  assert.equal(feeReserveFor([open, closedToken]), TOKEN_FEE_RESERVE, "without a verdict its claim is still to pay for");
+  assert.equal(feeReserveFor([open, closedToken], [verdict(false)]), TOKEN_FEE_RESERVE);
+  assert.equal(feeReserveFor([open, closedToken], [verdict(true)]), FEE_RESERVE, "settled on-chain: the CKB channel's reserve is enough");
+  // A verdict about another close of the channel says nothing about this one.
+  assert.equal(feeReserveFor([open, closedToken], [verdict(true, ID, OUTPOINT, `0x${"0f".repeat(32)}`)]), TOKEN_FEE_RESERVE);
+});
+
+test("the reserve gate tells a sweep how much to keep: the token reserve while a token channel is being opened, before the node lists it", async () => {
+  const { createReserveGate } = await import("../src/sdk/browser/channel-closures.ts");
+  const { TOKEN_FEE_RESERVE } = await import("../src/sdk/browser/fee-reserve.ts");
+  const rusd = { code_hash: `0x${"11".repeat(32)}`, hash_type: "type", args: `0x${"22".repeat(32)}` };
+  let channels: unknown[] = [listed("CHANNEL_READY")];
+  let opening: bigint | undefined;
+  const gate = createReserveGate({
+    listChannels: async () => channels as never, listClosures: async () => [], isBuried: async () => true,
+    opening: () => opening !== undefined, openingReserve: () => opening ?? 0n,
+  });
+  assert.equal(await gate.amount(), FEE_RESERVE, "a CKB channel: the plain reserve");
+  // A token open has begun: the key's CKB was just counted as its reserve, and the channel isn't listed yet.
+  opening = TOKEN_FEE_RESERVE;
+  assert.equal(await gate.amount(), TOKEN_FEE_RESERVE, "a sweep now must not take the key below the token reserve");
+  // A CKB open keeps the plain reserve.
+  opening = FEE_RESERVE;
+  assert.equal(await gate.amount(), FEE_RESERVE);
+  // Once the token channel is listed it holds the reserve by itself; with every channel finished nothing is kept.
+  opening = undefined;
+  channels = [listed("CHANNEL_READY"), { ...listed("CHANNEL_READY", undefined, `0x${"0c".repeat(32)}`, `0x${"0e".repeat(32)}00000000`), funding_udt_type_script: rusd }];
+  assert.equal(await gate.amount(), TOKEN_FEE_RESERVE);
+  channels = [listed("CLOSED", "COOPERATIVE")];
+  assert.equal(await gate.amount(), 0n);
+});
+
+test("a top-up sent for a token channel still counts for the next token open after a CKB open has asked about the reserve", async () => {
+  const { createFeeReserve } = await import("../src/sdk/browser/fee-reserve.ts");
+  const topUp = `0x${"7a".repeat(32)}`;
+  const client = new ccc.ClientPublicTestnet({ url: "http://127.0.0.1:9/" });
+  const lock = (await new ccc.SignerCkbPrivateKey(client, settlementKey).getRecommendedAddressObj()).script;
+  // The key's indexer lists the 62 CKB a CKB channel sent; the 142 CKB top-up is in the pool, not indexed yet.
+  const old = ccc.Cell.from({ outPoint: { txHash: `0x${"5e".repeat(32)}`, index: 0 }, cellOutput: { lock, capacity: FEE_RESERVE }, outputData: "0x" });
+  Object.assign(client, {
+    findCellsOnChain: async function* () { yield old; },
+    getCellLiveNoCache: async () => ({}),
+    getTransactionNoCache: async (hash: ccc.HexLike) => ({ status: ccc.hexFrom(hash) === topUp ? "pending" : "committed" }),
+  });
+  const sends: bigint[] = [];
+  const reserve = createFeeReserve({ client, lock: async () => lock } as unknown as Parameters<typeof createFeeReserve>[0], { send: async (options) => { sends.push(options.amount!); return topUp; } });
+  const token = { args: `0x${"22".repeat(32)}` };
+  assert.equal(await reserve.tokenShortfall(token), 142n * CKB);
+  assert.equal(await reserve.send(undefined, 142n * CKB), topUp);
+  assert.deepEqual(sends, [142n * CKB]);
+  assert.equal(await reserve.tokenShortfall(token), 0n, "the top-up on its way counts");
+  // A CKB channel is opened meanwhile: the old 62 CKB cell answers that, and the top-up's record must survive it.
+  assert.equal(await reserve.needed(), false);
+  assert.equal(await reserve.tokenShortfall(token), 0n, "a second token open must not send the top-up again");
+});
+
+test("a hosted token open works out its fee reserve when the funding is shown, and a CKB open is left as decided", async () => {
+  const { decideTokenReserve } = await import("../src/sdk/browser/funding-limit.ts");
+  const rusd = { code_hash: `0x${"11".repeat(32)}`, hash_type: "type" as const, args: `0x${"22".repeat(32)}` as const };
+  const asked: unknown[] = [];
+  const shortfall = (amount: bigint) => async (token: unknown) => { asked.push(token); return amount; };
+  const token = { withReserve: false, reserve: 0n, token: rusd };
+  await decideTokenReserve(token as never, shortfall(142n * CKB));
+  assert.deepEqual([token.withReserve, token.reserve, asked.length], [true, 142n * CKB, 1]);
+  // The key holds enough by then: nothing is sent, whatever was assumed when the open began.
+  const covered = { withReserve: true, reserve: 204n * CKB, token: rusd };
+  await decideTokenReserve(covered as never, shortfall(0n));
+  assert.deepEqual([covered.withReserve, covered.reserve], [false, 0n]);
+  const ckb = { withReserve: true, reserve: FEE_RESERVE };
+  await decideTokenReserve(ckb as never, shortfall(999n));
+  assert.deepEqual([ckb.withReserve, ckb.reserve, asked.length], [true, FEE_RESERVE, 2], "a CKB open is not asked about");
+  await decideTokenReserve(undefined, shortfall(1n));
+});

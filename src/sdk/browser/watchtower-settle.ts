@@ -815,7 +815,7 @@ async function settle(options: SettleOptions, seen: { closingTx?: ccc.Hex; claim
     if (!none) throw cause;
     const address = ccc.Address.fromScript(nodeLock, client).toString();
     const failure: SettleFailure = new Error(`The node's key (${address}) holds no cell to pay the claim's fee`, { cause });
-    failure.noFeeCell = { address };
+    failure.noFeeCell = { address, ...(payout ? { tokenCellCkb: ccc.fixedPointToString(payout.capacity) } : {}) };
     throw failure;
   }
   try {

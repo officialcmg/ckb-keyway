@@ -323,15 +323,21 @@ async function verifyRusd() {
     await record("PASS real routed 1 RUSD payment", { paymentHash: payment.payment_hash, senderStatus: payment.status, receiverStatus: received.status });
   }
   await record("RUSD channel balances after the payments", { first: await tokenChannels(first.page), second: await tokenChannels(second.page) });
+  // What each account must hold on-chain once its channels are closed: what it holds now, and its side of its
+  // RUSD channels. Worked out from the account as it is, so a run resumed part-way expects the right amount.
+  for (const entry of activePages) {
+    const address = await entry.page.evaluate(() => window.probe.account.address);
+    const inChannels = (await tokenChannels(entry.page)).filter(channel => channel.status !== "closed").reduce((sum, channel) => sum + BigInt(channel.local), 0n);
+    entry.rusdAfterClose = await rusdOf(address) + inChannels;
+  }
 }
 /** After the channels are closed: the RUSD is back on-chain, and each account sends it to the holder (an on-chain token send through the account's signer). */
 async function returnRusd() {
   const holderAddress = await new ccc.SignerCkbPrivateKey(chain, tokenKey).getRecommendedAddress();
-  for (const [index, { page, mailbox }] of activePages.entries()) {
+  for (const { page, mailbox, rusdAfterClose: expected } of activePages) {
     const address = await page.evaluate(() => window.probe.account.address);
     let balance = 0n;
-    // 25 RUSD in; the first account gave the peer 3, and each paid and was paid 1 (less a routing fee).
-    const expected = (index === 0 ? 21n : 24n) * RUSD_UNIT;
+    assert.equal(typeof expected, "bigint", "The RUSD each account should get back was not worked out before the close");
     for (let attempt = 0; attempt < 40; attempt++) {
       balance = await rusdOf(address);
       if (balance >= expected) break;

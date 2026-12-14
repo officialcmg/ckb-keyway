@@ -101,7 +101,11 @@ export async function sentReserveStands(options: { client: ccc.Client; viewer: c
  * key's cells its own unconfirmed sends (a sweep returning the reserve) have already spent; the account's client
  * would still count a reserve that is on its way out, and the new channel would open without one.
  */
-export function createFeeReserve(options: Omit<Parameters<typeof sendFeeReserve>[0], "lock"> & { lock: () => Promise<ccc.ScriptLike>; reserveClient?: ccc.Client }) {
+export function createFeeReserve(
+  options: Omit<Parameters<typeof sendFeeReserve>[0], "lock" | "amount"> & { lock: () => Promise<ccc.ScriptLike>; reserveClient?: ccc.Client },
+  /** `send`: sends the reserve and returns its transaction hash. */
+  deps: { send: typeof sendFeeReserve } = { send: sendFeeReserve },
+) {
   /** The reserve this page last sent, until the node key's view of the chain lists it; and how much it was. */
   let sent: string | undefined;
   let sentAmount = 0n;
@@ -117,7 +121,8 @@ export function createFeeReserve(options: Omit<Parameters<typeof sendFeeReserve>
       const { total, cells } = await standingPlainCkb(viewer, await options.lock());
       let held = total;
       // A reserve this page sent that the node key's client doesn't list yet counts too (see `needed`).
-      if (sent !== undefined && !cells.has(`${sent}:0`) && await sentReserveStands({ client: options.client, viewer, txHash: sent }).catch(() => false)) held += sentAmount;
+      if (sent !== undefined && cells.has(`${sent}:0`)) sent = undefined;
+      else if (sent !== undefined && await sentReserveStands({ client: options.client, viewer, txHash: sent }).catch(() => false)) held += sentAmount;
       if (held >= tokenClaimCell(type) + MIN_PLAIN_CELL + 1_000_000n) return 0n;
       const missing = tokenFeeReserve(type) - held;
       return missing > FEE_RESERVE ? missing : FEE_RESERVE;
@@ -126,7 +131,9 @@ export function createFeeReserve(options: Omit<Parameters<typeof sendFeeReserve>
     async needed(): Promise<boolean> {
       const viewer = options.reserveClient ?? options.client;
       if (await hasFeeReserve(viewer, await options.lock())) {
-        sent = undefined;
+        // The record of a send is dropped once its own output is listed, not because another cell stands: a
+        // top-up for a token channel that isn't indexed yet must still count for the next token open.
+        if (sent !== undefined && (await standingPlainCkb(viewer, await options.lock())).cells.has(`${sent}:0`)) sent = undefined;
         return false;
       }
       // The account's client sent it, so the node key's client can't know of it until it is indexed: a second
@@ -144,7 +151,7 @@ export function createFeeReserve(options: Omit<Parameters<typeof sendFeeReserve>
         const lock = await options.lock();
         for (let attempt = 0; ; attempt++) {
           try {
-            sent = await sendFeeReserve({ ...options, lock, amount });
+            sent = await deps.send({ ...options, lock, amount });
             sentAmount = amount;
             return sent;
           } catch (error) {
