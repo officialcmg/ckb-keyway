@@ -592,6 +592,30 @@ test("after a restart, nodes with channels start a few at a time, not all at onc
   assert.equal((await starts()).length, 4);
 });
 
+test("the retry of a failed start waits its turn with the other starts", async (context) => {
+  const { module, root, running, markedNode, starts } = await host(context);
+  process.env.KEYWAY_MANAGED_MAX_NODES = "4";
+  process.env.KEYWAY_MANAGED_BOOT_TOGETHER = "1";
+  context.after(() => { delete process.env.KEYWAY_MANAGED_BOOT_TOGETHER; });
+  const [failing, held] = ["1", "2"].map((digit) => digit.repeat(64));
+  await markedNode(failing);
+  await markedNode(held);
+  await writeFile(join(root, "users", failing, "fail-start"), "");
+  await writeFile(join(root, "users", held, "hold-start"), "");
+  const failures = async () => (await readFile(join(root, "users", failing, "failed-starts"), "utf8").catch(() => "")).length;
+  const booted = module.startKnownNodes([failing, held]);
+  for (let wait = 0; wait < 400 && !(await starts()).includes(held); wait++) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(await failures(), 1);
+  // The second node holds the only place. The first is due again after a second, and waits for it.
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  assert.equal(await failures(), 1);
+  await rm(join(root, "users", failing, "fail-start"));
+  await rm(join(root, "users", held, "hold-start"));
+  await booted;
+  for (let wait = 0; wait < 400 && running().length < 2; wait++) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(running(), [failing, held]);
+});
+
 test("each node is given a fixed number of worker threads, whatever the host's CPU count", async (context) => {
   const { root, request } = await host(context);
   process.env.KEYWAY_MANAGED_MAX_NODES = "3";
