@@ -708,7 +708,7 @@ test("a top-up sent for a token channel still counts for the next token open aft
   const reserve = createFeeReserve({ client, lock: async () => lock } as unknown as Parameters<typeof createFeeReserve>[0], { send: async (options) => { sends.push(options.amount!); return topUp; } });
   const token = { args: `0x${"22".repeat(32)}` };
   assert.equal(await reserve.tokenShortfall(token), 142n * CKB);
-  assert.equal(await reserve.send(undefined, 142n * CKB), topUp);
+  assert.deepEqual(await reserve.send(undefined, 142n * CKB), { txHash: topUp });
   assert.deepEqual(sends, [142n * CKB]);
   assert.equal(await reserve.tokenShortfall(token), 0n, "the top-up on its way counts");
   // A CKB channel is opened meanwhile: the old 62 CKB cell answers that, and the top-up's record must survive it.
@@ -732,4 +732,19 @@ test("a hosted token open works out its fee reserve when the funding is shown, a
   await decideTokenReserve(ckb as never, shortfall(999n));
   assert.deepEqual([ckb.withReserve, ckb.reserve, asked.length], [true, FEE_RESERVE, 2], "a CKB open is not asked about");
   await decideTokenReserve(undefined, shortfall(1n));
+});
+
+test("a fee reserve that can't be sent comes back to the caller of the open, not only to the console", async () => {
+  const { createFeeReserve, feeReserveOutcome } = await import("../src/sdk/browser/fee-reserve.ts");
+  const lock = { codeHash: `0x${"11".repeat(32)}`, hashType: "type", args: "0x" + "22".repeat(20) };
+  const reserve = createFeeReserve({ client: {}, lock: async () => lock } as unknown as Parameters<typeof createFeeReserve>[0], { send: async () => { throw new Error("Not enough CKB for the fee reserve"); } });
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const sent = await reserve.send(undefined, FEE_RESERVE);
+    assert.deepEqual(sent, { error: "Not enough CKB for the fee reserve" });
+    assert.deepEqual(feeReserveOutcome(sent), { feeReserveError: "Not enough CKB for the fee reserve" });
+  } finally { console.warn = warn; }
+  assert.deepEqual(feeReserveOutcome({ txHash: "0xabc" }), { feeReserveTxHash: "0xabc" });
+  assert.deepEqual(feeReserveOutcome(undefined), {});
 });
