@@ -43,7 +43,7 @@ import { watchChannels } from "./watchtower-pass";
 import { createRemoteWatchtower, remoteWatchUpdate, updatesForStoredChannel } from "./watchtower-remote";
 import { createNodeLifecycle } from "./node-lifecycle";
 import { createChannelOpenings, refuseFundingBeyondRequest, type ChannelOpening } from "./funding-limit";
-import { createFeeReserve, FEE_RESERVE, hasFeeReserve, tokenFeeReserve } from "./fee-reserve";
+import { createFeeReserve, FEE_RESERVE, feeReserveOutcome, hasFeeReserve, tokenFeeReserve } from "./fee-reserve";
 import type { RequestEmailCode } from "./email-code";
 
 export type KeyWayFundingParams = Omit<
@@ -578,8 +578,7 @@ export function createKeyWay(options: CreateKeyWayOptions) {
       signFundingTx: funding.signFundingTx,
     }, (channelId) => node.abandonChannel({ channel_id: channelId }));
     await markChannelOpened(options.authToken, api);
-    const feeReserveTxHash = opening.withReserve ? await feeReserve.send(result.fundingTxHash, opening.reserve) : undefined;
-    return { ...result, ...(feeReserveTxHash ? { feeReserveTxHash } : {}) };
+    return { ...result, ...feeReserveOutcome(opening.withReserve ? await feeReserve.send(result.fundingTxHash, opening.reserve) : undefined) };
   }
 
   function prepareCkbChannel(fundingAmount: bigint): Promise<ChannelPeer[]> {

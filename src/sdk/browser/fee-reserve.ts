@@ -143,9 +143,10 @@ export function createFeeReserve(
     },
     /**
      * Waits for the funding transaction, so the reserve can't spend the same cells, then sends the reserve.
-     * The channel is already open by then, so a failure is reported and the next open tries again.
+     * The channel is already open by then, so a failure doesn't fail the open: it comes back as `error`, for the
+     * app to show, and the next open tries again.
      */
-    async send(fundingTxHash: string | undefined, amount: bigint = FEE_RESERVE): Promise<string | undefined> {
+    async send(fundingTxHash: string | undefined, amount: bigint = FEE_RESERVE): Promise<{ txHash: string } | { error: string }> {
       try {
         if (fundingTxHash) await options.client.waitTransaction(fundingTxHash, 0, 180_000);
         const lock = await options.lock();
@@ -153,7 +154,7 @@ export function createFeeReserve(
           try {
             sent = await deps.send({ ...options, lock, amount });
             sentAmount = amount;
-            return sent;
+            return { txHash: sent };
           } catch (error) {
             // The indexer can still list the funding transaction's inputs for a few seconds after it lands.
             if (attempt >= 3 || !/Resolve|Dead|Unknown/i.test(error instanceof Error ? error.message : "")) throw error;
@@ -162,8 +163,14 @@ export function createFeeReserve(
         }
       } catch (error) {
         console.warn("[keyway] the channel opened, but its fee reserve wasn't sent; the next channel open adds it", error);
-        return undefined;
+        return { error: error instanceof Error ? error.message : "The fee reserve wasn't sent" };
       }
     },
   };
+}
+
+/** What an open adds to its result about the fee reserve: the transaction that sent it, or why it wasn't sent. */
+export function feeReserveOutcome(sent: { txHash: string } | { error: string } | undefined): { feeReserveTxHash?: string; feeReserveError?: string } {
+  if (!sent) return {};
+  return "txHash" in sent ? { feeReserveTxHash: sent.txHash } : { feeReserveError: sent.error };
 }

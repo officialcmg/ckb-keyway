@@ -112,6 +112,10 @@ await fiber.openChannel({ fundingAmount }, (stage) => {
 });
 ```
 
+## `The channel funding takes more CKB than a token channel reserves` [#token-channel-reserve]
+
+On 0.2.20 or earlier, opening a token channel stops with this error before the confirmation dialog: the SDK allowed one CKB less than a token channel reserves. Update to 0.2.21 or newer. No funds left the account, so the open can be tried again after updating.
+
 ## `isn't available through KeyWay` or `UNSUPPORTED_METHOD`
 
 The Fiber method is blocked or isn't in KeyWay's method table, or a parameter isn't one Fiber documents for that method. See [Fiber node](/fiber-node#what-each-method-does) for the allowed methods and parameters.

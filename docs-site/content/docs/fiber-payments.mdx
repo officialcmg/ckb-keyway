@@ -38,7 +38,7 @@ The channel is funded from the user's CKB account, and KeyWay sets its close add
   CKB channels have been run end to end on testnet in both node modes. Token channels have not yet, and how they are handled after a force close has only been tested off-chain. Build on CKB channels for now.
 </Callout>
 
-Pass the token's type script as `udtTypeScript`, with `fundingAmount` in the token's smallest unit. The peer must accept the token; on testnet, Fiber's public peers accept RUSD. A token channel also locks some CKB as a reserve, which the dialog shows.
+Token channels need version 0.2.21 or newer. Pass the token's type script as `udtTypeScript`, with `fundingAmount` in the token's smallest unit. The peer must accept the token; on testnet, Fiber's public peers accept RUSD. A token channel also locks some CKB as a reserve, which the dialog shows.
 
 ```ts
 const info = await fiber.node!.nodeInfo();
@@ -69,7 +69,7 @@ KeyWay shows a built-in dialog before it signs the funding transaction, with the
 
 The callback runs after KeyWay has built and checked the exact funding transaction, and before it is signed. Return `true` to sign or `false` to cancel.
 
-Whenever `preview.feeReserveCkb` is set, approving also sends that much CKB as a fee reserve to the user's own Fiber node, so it can claim their funds after a force close. It is set when the node's key holds too little: 62 CKB on a user's first CKB channel, and on a RUSD channel what is missing of 204 CKB (all of it on a first channel, 142 CKB after a CKB channel), never less than 62 CKB. Show the field's own value: it is the amount sent. Show it in your dialog. See [Closing channels](/fiber-node#closing-channels).
+Whenever `preview.feeReserveCkb` is set, approving also sends that much CKB as a fee reserve to the user's own Fiber node, so it can claim their funds after a force close. It is set when the node's key holds too little: 62 CKB on a user's first CKB channel, and on a RUSD channel what is missing of 204 CKB (all of it on a first channel, 142 CKB after a CKB channel), never less than 62 CKB. Show the field's own value: it is the amount sent. Show it in your dialog. The reserve is sent after the channel opens: `openChannel` resolves with `feeReserveTxHash` when it was sent, or, from 0.2.21, with `feeReserveError` when it could not be. The channel is open either way, and the next channel open sends the reserve again; until then the node cannot pay to claim funds after a force close, so tell the user. See [Closing channels](/fiber-node#closing-channels).
 
 ## Read channels and balances
 

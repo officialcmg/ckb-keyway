@@ -45,7 +45,7 @@ import { fundingLockCellDeps, FUNDING_LOCK_KNOWN_SCRIPTS, type KeyWayRecovery } 
 import { getLockBalance } from "./ckb-balance";
 import { toKeyWayError } from "./keyway-error";
 import { createChannelOpenings, refuseFundingBeyondRequest, type ChannelOpening, decideTokenReserve } from "./funding-limit";
-import { createFeeReserve, FEE_RESERVE } from "./fee-reserve";
+import { createFeeReserve, FEE_RESERVE, feeReserveOutcome } from "./fee-reserve";
 
 type ManagedStatus = {
   node: NodeInfoResult;
@@ -188,8 +188,7 @@ export function createManagedKeyWay(options: {
       },
       signFundingTx: funding.signFundingTx,
     }, (channelId) => api.managedNode(options.authToken, { operation: "cancel-channel-opening", channelId }, crypto.randomUUID()));
-    const feeReserveTxHash = opening.withReserve ? await feeReserve.send(result.fundingTxHash, opening.reserve) : undefined;
-    return { ...result, ...(feeReserveTxHash ? { feeReserveTxHash } : {}) };
+    return { ...result, ...feeReserveOutcome(opening.withReserve ? await feeReserve.send(result.fundingTxHash, opening.reserve) : undefined) };
   }
 
   async function prepareCkbChannel(fundingAmount: bigint) {
