@@ -260,7 +260,8 @@ async function verifyRusd() {
   // Both accounts open with the same peer, so a payment between them needs no RUSD channel between two peers.
   const peer = await activePages[0].page.evaluate(async () => (await window.probe.fiber.refreshChannels()).find(channel => channel.status === "ready")?.raw.pubkey);
   assert.equal(typeof peer, "string", "The first account's CKB channel must name its peer");
-  const tokenChannels = page => page.evaluate(async () => (await window.probe.fiber.refreshChannels()).filter(channel => channel.raw.funding_udt_type_script).map(channel => ({ id: channel.id, status: channel.status, local: channel.raw.local_balance, remote: channel.raw.remote_balance })));
+  // RUSD channels only: an account that is reused may hold a channel in another token.
+  const tokenChannels = page => page.evaluate(async rusd => (await window.probe.fiber.refreshChannels()).filter(channel => { const type = channel.raw.funding_udt_type_script; return type && type.code_hash === rusd.code_hash && type.hash_type === rusd.hash_type && type.args === rusd.args; }).map(channel => ({ id: channel.id, status: channel.status, local: channel.raw.local_balance, remote: channel.raw.remote_balance })), RUSD);
   for (const entry of activePages) {
     const { page, mailbox } = entry;
     const address = await page.evaluate(() => window.probe.account.address);
