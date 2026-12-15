@@ -245,9 +245,13 @@ None of these is in the product code.
 
 Each side put 181 CKB into each 362 CKB funding cell. Each claim left the peer's successor cell at 180 CKB and took
 the other 181.99999405 CKB to the node's key, from where it went to the account. So on each channel the user's side
-ended with about 1 CKB more than it put in, and the peer's cell holds 1 CKB less than the peer put in. A comment in
-`src/sdk/browser/watchtower-settle.ts` says the successor is left at its occupied capacity as Fiber's own watchtower
-does. That was not checked against Fiber here.
+ended with about 1 CKB more than it put in, and the peer's cell holds 1 CKB less than the peer put in. This is the token
+branch of `planClaim` in `src/sdk/browser/watchtower-settle.ts`: on a token channel the party that settles first
+leaves the successor at its occupied capacity (180 CKB here) and takes the rest of the cell's CKB. A CKB channel's
+claim is different: there the successor keeps the cell's capacity less the user's share. Fiber v0.10.1's own
+watchtower does the same on a token channel (`crates/fiber-lib/src/watchtower/actor.rs`, `build_settlement_tx`, the
+token branch: for a party's own unlock the new commitment output is set to its occupied capacity and the settlement
+output takes the remainder). That was read from Fiber's source when the claim was written, not checked by this run.
 
 ## Not covered
 
