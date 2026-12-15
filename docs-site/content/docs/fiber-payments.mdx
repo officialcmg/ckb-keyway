@@ -38,7 +38,7 @@ The channel is funded from the user's CKB account, and KeyWay sets its close add
   CKB channels have been run end to end on testnet in both node modes. Token channels have not yet, and how they are handled after a force close has only been tested off-chain. Build on CKB channels for now.
 </Callout>
 
-Pass the token's type script as `udtTypeScript`, with `fundingAmount` in the token's smallest unit. The peer must accept the token; on testnet, Fiber's public peers accept RUSD. A token channel also locks some CKB as a reserve, which the dialog shows.
+Token channels need version 0.2.21 or newer. Pass the token's type script as `udtTypeScript`, with `fundingAmount` in the token's smallest unit. The peer must accept the token; on testnet, Fiber's public peers accept RUSD. A token channel also locks some CKB as a reserve, which the dialog shows.
 
 ```ts
 const info = await fiber.node!.nodeInfo();
