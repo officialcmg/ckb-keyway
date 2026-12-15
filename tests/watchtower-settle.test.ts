@@ -19,6 +19,11 @@ const run2 = JSON.parse(readFileSync(new URL("./fixtures/fiber-settlement-run2.j
 const commitment = JsonRpcTransformers.transactionTo(run2.commitment.transaction);
 const peerSettlement = JsonRpcTransformers.transactionTo(run2.peerSettlement.transaction);
 const hex = (bytes: Uint8Array) => ccc.hexFrom(bytes);
+/** RUSD on CKB testnet, the token Fiber's testnet nodes accept; and a token whose contract KeyWay doesn't know. */
+const RUSD = ccc.Script.from({ codeHash: "0x1142755a044bf2ee358cba9f2da187ce928c91cd4dc8692ded0337efa677d21a", hashType: "type", args: "0x878fcc6f1f08d48e87bb1c3b3d5083f23f8a39c5d5c764f253b55b998526439b" });
+const UNKNOWN_TOKEN = ccc.Script.from({ codeHash: `0x${"aa".repeat(32)}`, hashType: "type", args: `0x${"cc".repeat(32)}` });
+const tokenData = (amount: bigint) => ccc.hexFrom(ccc.numLeToBytes(amount, 16));
+const tokensIn = (data: ccc.HexLike) => ccc.numFromBytes(ccc.bytesFrom(data).slice(0, 16));
 const CKB = 100_000_000n;
 
 test("the fixture transactions are the real ones", () => {
@@ -318,9 +323,13 @@ function fakeChain(options: {
   revoked?: boolean;
   /** After a revoked commitment: the penalty has spent it, paying the whole channel to the user's own lock. */
   penalized?: boolean;
-  /** A token channel. */
-  token?: boolean;
+  /**
+   * A token channel: RUSD, or "unknown" for a token whose contract KeyWay doesn't know. Its commitment cell holds
+   * 359 CKB (the two sides' reserves) and, as tokens, the amounts a CKB channel holds as capacity.
+   */
+  token?: boolean | "unknown";
 } = {}) {
+  const tokenType = options.token === "unknown" ? UNKNOWN_TOKEN : options.token ? RUSD : undefined;
   const { channel, argsFor } = options.tlcs ?? channelFixture();
   const ours = options.tlcs?.theirs
     ?? (options.revoked ? new Uint8Array([0, 9, 9, 9]) : undefined)
@@ -342,8 +351,8 @@ function fakeChain(options: {
   const funding = add(ccc.Transaction.from({ outputs: [{ capacity: 751n * CKB, lock: plainLock }], outputsData: ["0x"] }));
   const commitmentTx = add(ccc.Transaction.from({
     inputs: [{ previousOutput: { txHash: funding.hash(), index: 0 } }],
-    outputs: [{ capacity: options.tlcs?.capacity ?? 750n * CKB, lock: commitmentLock(argsFor(ours)) }],
-    outputsData: ["0x"],
+    outputs: [{ capacity: tokenType ? 359n * CKB : options.tlcs?.capacity ?? 750n * CKB, lock: commitmentLock(argsFor(ours)), ...(tokenType ? { type: tokenType } : {}) }],
+    outputsData: [tokenType ? tokenData(options.tlcs?.capacity ?? 750n * CKB) : "0x"],
     witnesses: ["0x"],
   }), [100, 0, 1]);
   let liveCell = { txHash: commitmentTx.hash(), index: 0 };
@@ -363,8 +372,11 @@ function fakeChain(options: {
       inputs: [{ previousOutput: liveCell }],
       outputs: options.peerTookEverything
         ? [{ capacity: 750n * CKB, lock: plainLock }]
-        : [{ capacity: 500n * CKB, lock: commitmentLock(successorArgs) }, { capacity: 250n * CKB, lock: plainLock }],
-      outputsData: options.peerTookEverything ? ["0x"] : ["0x", "0x"],
+        : tokenType
+          // The peer's tokens to a cell of its own; the successor keeps the user's, at what it occupies.
+          ? [{ capacity: 179n * CKB, lock: commitmentLock(successorArgs), type: tokenType }, { capacity: 180n * CKB, lock: plainLock, type: tokenType }]
+          : [{ capacity: 500n * CKB, lock: commitmentLock(successorArgs) }, { capacity: 250n * CKB, lock: plainLock }],
+      outputsData: options.peerTookEverything ? ["0x"] : tokenType ? [tokenData(500n * CKB), tokenData(250n * CKB)] : ["0x", "0x"],
       witnesses: [ccc.hexFrom(witness)],
     }), [101, 0, 1]);
     liveCell = { txHash: settlement.hash(), index: 0 };
@@ -413,15 +425,20 @@ function fakeChain(options: {
     async getTipHeader() {
       return { epoch: ccc.epochFrom(tip) };
     },
-    async findSingletonCellByType() {
-      return { outPoint: ccc.OutPoint.from({ txHash: "0x" + "33".repeat(32), index: 0 }) };
+    // A contract cell, found by its type ID: one cell per ID.
+    async findSingletonCellByType(type: ccc.ScriptLike) {
+      return { outPoint: ccc.OutPoint.from({ txHash: ccc.hashCkb(type.args), index: 0 }) };
     },
-    async *findCellsOnChain() {
+    async *findCellsOnChain(search?: { filter?: { script?: ccc.ScriptLike } }) {
       const nodeLock = await ready;
+      // Asked for one token's cells on the node's key, or (no type script named) for its plain cells: what a fee
+      // or a top-up is taken from.
+      const wanted = search?.filter?.script ? ccc.Script.from(search.filter.script) : undefined;
       for (const [txHash, { tx }] of txs) {
         for (let index = 0; index < tx.outputs.length; index++) {
-          if (!tx.outputs[index].lock.eq(nodeLock) || !live.has(key({ txHash, index }))) continue;
-          yield ccc.Cell.from({ outPoint: { txHash, index }, cellOutput: tx.outputs[index], outputData: "0x" });
+          const type = tx.outputs[index].type;
+          if (!tx.outputs[index].lock.eq(nodeLock) || (wanted ? !type?.eq(wanted) : Boolean(type)) || !live.has(key({ txHash, index }))) continue;
+          yield ccc.Cell.from({ outPoint: { txHash, index }, cellOutput: tx.outputs[index], outputData: wanted ? tx.outputsData[index] ?? "0x" : "0x" });
         }
       }
     },
@@ -461,7 +478,7 @@ function fakeChain(options: {
   }) as ccc.Client;
   const watched = {
     ...channel, channelId: "0x" + "01".repeat(32), localFundingPubkey: "", remoteFundingPubkey: "", createdAt: 0, updatedAt: 0,
-    ...(options.token ? { fundingUdtTypeScript: { code_hash: "0x00", hash_type: "type", args: "0x" } } : {}),
+    ...(tokenType ? { fundingUdtTypeScript: { code_hash: tokenType.codeHash, hash_type: tokenType.hashType, args: tokenType.args } } : {}),
   } as WatchedChannel;
   /** `record`: the watchtower's record to settle with, when it is not the one the node handed over (`watched`). */
   /** `live`: as create-keyway.ts passes it, whether the node this pass was started for is still running. */
@@ -724,11 +741,136 @@ test("a sweep that lands while a pass rebuilds the cache keeps its spent marks",
   assert.equal(await client.cache.isUnusable(payout), true, "the next claim must not pick the swept payout");
 });
 
-test("a token channel's force close is seen and keeps the reserve, but no claim is built for it in the page", async () => {
-  const open = fakeChain({ token: true });
+test("a force-closed RUSD channel is claimed after the delay: the user's tokens to a token cell on the node's key, the peer's left in a successor", async () => {
+  const chain = fakeChain({ token: true });
+  assert.equal((await chain.settle()).status, "waiting for the commitment delay");
+  chain.setTip([101, 0, 1]);
+  const result = await chain.settle();
+  assert.equal(result.status, "claimed");
+  const tx = chain.sent[0];
+  const nodeLock = await chain.ready;
+  assert.equal(tx.outputs.length, 3);
+  // Output 0, the one the lock checks: the successor keeps the token and the peer's 250, at what it occupies.
+  assert.equal(tx.outputs[0].lock.codeHash, COMMITMENT_LOCK.testnet.codeHash);
+  assert.ok(tx.outputs[0].type?.eq(RUSD));
+  assert.equal(tokensIn(tx.outputsData[0]), 250n * CKB);
+  assert.equal(tx.outputs[0].capacity, 179n * CKB, "8 + a 57-byte-args lock + the token's type + 16 bytes of data");
+  // The user's 500 in a token cell on the node's key, at what it occupies there.
+  assert.ok(tx.outputs[1].lock.eq(nodeLock) && tx.outputs[1].type?.eq(RUSD));
+  assert.equal(tokensIn(tx.outputsData[1]), 500n * CKB);
+  assert.equal(tx.outputs[1].capacity, 142n * CKB);
+  // No token is created or destroyed.
+  assert.equal(tokensIn(tx.outputsData[0]) + tokensIn(tx.outputsData[1]), 750n * CKB);
+  // The CKB the commitment cell frees beyond those two joins the key's plain CKB (its 200 CKB reserve), less the fee.
+  assert.ok(tx.outputs[2].lock.eq(nodeLock) && !tx.outputs[2].type);
+  assert.equal(tx.outputsData[2], "0x");
+  const fee = 359n * CKB + 200n * CKB - tx.outputs.reduce((sum, output) => sum + output.capacity, 0n);
+  assert.ok(fee > 0n && fee < 10_000n, `only a fee leaves: ${fee}`);
+  // The token contract's cell is among the cell deps, found by its type ID.
+  const contract = ccc.hashCkb("0x97d30b723c0b2c66e9cb8d4d0df4ab5d7222cbb00d4a9a2055ce2e5d7f0d8b0f");
+  assert.ok(tx.cellDeps.some((dep) => dep.outPoint.txHash === contract), "the RUSD contract cell");
+  // Signed by the settlement key over the final transaction, like a CKB channel's claim.
+  const witness = ccc.bytesFrom(tx.witnesses[0]);
+  const signature = witness.slice(witness.length - 65);
+  const recovered = secp256k1.Signature.fromBytes(signature.slice(0, 64), "compact").addRecoveryBit(signature[64]).recoverPublicKey(ccc.bytesFrom(settlementMessage(tx))).toBytes(true);
+  assert.deepEqual(recovered, secp256k1.getPublicKey(ccc.bytesFrom(chain.channel.localSettlementKey), true));
+});
+
+test("once the peer has settled its tokens, the user's claim empties a RUSD channel's cell: every token left, and its CKB", async () => {
+  const chain = fakeChain({ token: true, peerSettledFirst: true });
+  const result = await chain.settle();
+  assert.equal(result.status, "claimed");
+  const tx = chain.sent[0];
+  const nodeLock = await chain.ready;
+  assert.equal(tx.inputs[0].since, 0n, "settling second waits for nothing");
+  assert.equal(tx.outputs.length, 2, "no successor: nothing is left under the commitment lock");
+  assert.ok(tx.outputs[0].lock.eq(nodeLock) && tx.outputs[0].type?.eq(RUSD));
+  assert.equal(tokensIn(tx.outputsData[0]), 500n * CKB);
+  assert.ok(tx.outputs[1].lock.eq(nodeLock) && !tx.outputs[1].type);
+  const fee = 179n * CKB + 200n * CKB - tx.outputs.reduce((sum, output) => sum + output.capacity, 0n);
+  assert.ok(fee > 0n && fee < 10_000n, `only a fee leaves: ${fee}`);
+});
+
+test("a payment in flight on a token channel is claimed into a token cell the node's key pays for; with too little CKB there the claim waits and says so", async () => {
+  const tlcs = tlcFixture();
+  const chain = fakeChain({ token: true, tlcs, preimages: new Map([[tlcs.incoming.payment_hash, tlcs.incomingPreimage]]), now: NOW });
+  chain.setTip([100, 1, 3]);
+  // The key's 200 CKB reserve is less than the token cell (142 CKB) and a plain cell (61 CKB) beside it.
+  const failure = await chain.settle().then(() => undefined, (error: Error & { noFeeCell?: { address: string }; unsettled?: boolean }) => error);
+  assert.match(failure?.message ?? "", /too little CKB for this token claim/);
+  assert.ok(failure?.noFeeCell?.address.startsWith("ckt1"), "reported like a missing fee cell: it lasts until the key is sent more");
+  assert.equal(chain.sent.length, 0);
+  // More CKB arrives on the key: the claim goes out.
+  const nodeLock = await chain.ready;
+  chain.mine(ccc.Transaction.from({ outputs: [{ capacity: 62n * CKB, lock: nodeLock }], outputsData: ["0x"] }));
+  assert.equal((await chain.settle()).status, "claimed");
+  const tx = chain.sent[0];
+  // The successor keeps the cell's whole capacity (the lock compares the two) and every token but the payment's.
+  assert.equal(tx.outputs[0].capacity, 359n * CKB);
+  assert.ok(tx.outputs[0].type?.eq(RUSD));
+  assert.equal(tokensIn(tx.outputsData[0]), tlcs.capacity - 170n * CKB);
+  assert.ok(tx.outputs[1].lock.eq(nodeLock) && tx.outputs[1].type?.eq(RUSD));
+  assert.equal(tokensIn(tx.outputsData[1]), 170n * CKB);
+  assert.equal(tx.outputs[1].capacity, 142n * CKB);
+  assert.ok(tx.outputs[2].lock.eq(nodeLock) && !tx.outputs[2].type && tx.outputs[2].capacity >= 61n * CKB);
+});
+
+test("a second payment claimed on a token channel goes into the token cell the first claim made, so the reserve pays for every claim, not just one", async () => {
+  // An incoming payment with its preimage and an outgoing one that has expired: two claims, one after the other.
+  const tlcs = tlcFixture({ offeredExpiry: NOW - HOUR });
+  const chain = fakeChain({ token: true, tlcs, preimages: new Map([[tlcs.incoming.payment_hash, tlcs.incomingPreimage]]), now: NOW });
+  const nodeLock = await chain.ready;
+  // The key holds 262 CKB: enough for one token cell and a plain cell beside it, not for two token cells.
+  chain.mine(ccc.Transaction.from({ outputs: [{ capacity: 62n * CKB, lock: nodeLock }], outputsData: ["0x"] }));
+  chain.setTip([100, 1, 3]);
+  assert.equal((await chain.settle()).status, "claimed");
+  const first = chain.sent[0];
+  assert.equal(tokensIn(first.outputsData[1]), 170n * CKB);
+  chain.mine(first);
+  assert.equal((await chain.settle()).status, "claimed");
+  const second = chain.sent[1];
+  // The first claim's token cell is an input, and one token cell comes out holding both payments.
+  assert.ok(second.inputs.some((input) => input.previousOutput.eq(ccc.OutPoint.from({ txHash: first.hash(), index: 1 }))), "the key's token cell is taken in");
+  assert.equal(second.outputs.filter((output) => output.lock.eq(nodeLock) && output.type?.eq(RUSD)).length, 1);
+  assert.equal(tokensIn(second.outputsData[1]), 170n * CKB + 180n * CKB);
+  assert.equal(second.outputs[1].capacity, 142n * CKB);
+  // The successor keeps the capacity and the rest of the tokens; nothing is created or destroyed.
+  assert.equal(second.outputs[0].capacity, 359n * CKB);
+  assert.equal(tokensIn(second.outputsData[0]), tlcs.capacity - 170n * CKB - 180n * CKB);
+  assert.ok(second.outputs[2].lock.eq(nodeLock) && !second.outputs[2].type && second.outputs[2].capacity >= 61n * CKB);
+  // An expiry claim: every input but the commitment cell carries the payment's expiry, the token cell included.
+  const expiry = (0x40n << 56n) | BigInt(Math.floor((NOW - HOUR) / 1000));
+  assert.ok(second.inputs.length >= 3 && second.inputs.slice(1).every((input) => input.since === expiry));
+});
+
+test("a token channel's claim plan counts tokens where a CKB channel's counts capacity", () => {
+  const { channel, argsFor } = channelFixture();
+  const ours = encodeSettlementWitness(channel.localSettlement, false, channel.localSettlementKey, channel.remoteSettlementKey);
+  const cell = (capacity: bigint, amount: bigint) => ({ capacity, args: argsFor(ours), token: { amount, type: RUSD } });
+  // The user's 500 of 750 tokens: the successor keeps 250 at what it occupies, whatever CKB the cell holds.
+  const first = planClaim({ channel, cell: cell(359n * CKB, 750n * CKB) });
+  assert.ok("claim" in first);
+  assert.deepEqual([first.claim.tokens, first.claim.successor?.tokens, first.claim.successor?.capacity], [500n * CKB, 250n * CKB, 179n * CKB]);
+  // Fewer tokens in the cell than the user's share: not a cell this data describes.
+  assert.deepEqual(planClaim({ channel, cell: cell(359n * CKB, 499n * CKB) }), { skip: "the commitment cell holds less than the user's share" });
+  // A user who holds none of the channel's tokens still takes the CKB the cell holds beyond its successor's needs.
+  const none = { ...channel, localSettlement: { local_amount: "0x0", remote_amount: "0x5d21dba00", tlcs: [] } };
+  const noneWitness = encodeSettlementWitness(none.localSettlement, false, channel.localSettlementKey, channel.remoteSettlementKey);
+  const freed = planClaim({ channel: none, cell: { capacity: 359n * CKB, args: argsFor(noneWitness), token: { amount: 250n * CKB, type: RUSD } } });
+  assert.ok("claim" in freed);
+  assert.deepEqual([freed.claim.tokens, freed.claim.successor?.tokens, freed.claim.successor?.capacity], [0n, 250n * CKB, 179n * CKB]);
+  // With nothing beyond that, there is nothing of the user's in the cell.
+  assert.deepEqual(planClaim({ channel: none, cell: { capacity: 179n * CKB, args: argsFor(noneWitness), token: { amount: 250n * CKB, type: RUSD } } }), { skip: "the user has no share in this channel" });
+  // A CKB channel with the same data is unchanged: no token fields, capacity as the amount.
+  const ckb = planClaim({ channel, cell: { capacity: 750n * CKB, args: argsFor(ours) } });
+  assert.ok("claim" in ckb && ckb.claim.tokens === undefined && ckb.claim.successor?.tokens === undefined && ckb.claim.successor?.capacity === 250n * CKB);
+});
+
+test("a channel in a token KeyWay can't move: its force close is seen and keeps the reserve, but no claim is built for it in the page", async () => {
+  const open = fakeChain({ token: "unknown" });
   open.reopen();
   assert.equal((await open.settle()).status, "open");
-  const closed = fakeChain({ token: true });
+  const closed = fakeChain({ token: "unknown" });
   closed.setTip([200, 0, 1]);
   const result = await closed.settle();
   assert.match(result.status, /token channels/);
@@ -742,7 +884,7 @@ test("a token channel's force close is seen and keeps the reserve, but no claim 
   assert.equal(await wallet.reserveHeld("CLOSED", WAITING), true);
   // Once nothing is left there (here: the peer had published a revoked state and was punished), that is read off
   // the chain like for any channel: it stops holding the reserve and leaves the list.
-  const emptied = fakeChain({ token: true, revoked: true, penalized: true });
+  const emptied = fakeChain({ token: "unknown", revoked: true, penalized: true });
   emptied.bury(FINAL_DEPTH);
   const after = walletOver(emptied);
   const settled = await after.pass("CLOSED", WAITING);

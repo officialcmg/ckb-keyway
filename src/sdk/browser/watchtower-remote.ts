@@ -159,7 +159,7 @@ export function createRemoteWatchtower(options: {
     const status = (error as { status?: unknown })?.status;
     return status === 400 && PERMANENT.test(message);
   };
-  /** Channels KeyWay won't watch (e.g. token channels): their later updates are dropped too. */
+  /** Channels KeyWay won't watch (e.g. channels in a token whose contract it doesn't know): their later updates are dropped too. */
   const rejectedChannels = new Set<string>();
   /**
    * CKB channels KeyWay refused to register at the account's watched-channel limit. Nothing watches them while the

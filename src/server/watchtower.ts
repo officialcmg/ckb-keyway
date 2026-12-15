@@ -4,6 +4,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import type { TransactionSql } from "postgres";
 import type { User } from "./auth-user.ts";
 import { database, type DatabaseSql } from "./database.ts";
+import { addTokenCellDeps, isMovableToken, tokenAmountOf } from "../sdk/browser/settlement-sweep.ts";
 import { COMMITMENT_LOCK, XUDT_COMPATIBLE_WITNESS, blake160, commitmentLockCellDeps } from "../sdk/browser/watchtower-settle.ts";
 
 /**
@@ -184,8 +185,6 @@ export function parseRevocation(value: unknown): Revocation {
 export function parseWatchtowerRequest(body: Record<string, unknown>): WatchtowerRequest {
   switch (body.operation) {
     case "watch":
-      // Token channels need the token's cell deps and an amount check this watchtower doesn't do yet.
-      if (body.fundingUdtTypeScript !== null && body.fundingUdtTypeScript !== undefined) throw new Error("Token channels are not watched yet");
       return {
         operation: "watch",
         channelId: hexOf(body.channelId, 32, "channel ID"),
@@ -267,6 +266,10 @@ function publicStatus(row: Row): WatchedChannelStatus {
   };
 }
 
+/** Asked only for the network's known scripts, which ccc answers from its own table: no request is made. */
+let scripts: ccc.Client | undefined;
+const knownScripts = () => (scripts ??= new ccc.ClientPublicTestnet());
+
 /** Handles one request from a signed-in user's browser node. Each user sees and changes only their own channels. */
 export async function watchtowerRequest(user: User, request: WatchtowerRequest, sql?: DatabaseSql): Promise<unknown> {
   const db = sql ?? await database();
@@ -278,6 +281,9 @@ export async function watchtowerRequest(user: User, request: WatchtowerRequest, 
     const fundingArgs = fundingLockArgs(request.localFundingPubkey, request.remoteFundingPubkey);
     const peerKey = peerCommitmentKey(request.localFundingPubkey, request.remoteFundingPubkey);
     const script = request.fundingUdtTypeScript ? { codeHash: request.fundingUdtTypeScript.codeHash, hashType: request.fundingUdtTypeScript.hashType, args: request.fundingUdtTypeScript.args } : null;
+    // A penalty for a token channel needs the token contract's cell, which the watchtower knows for these tokens
+    // only. The browser node stops sending a channel refused with this message (watchtower-remote.ts).
+    if (script && !(await isMovableToken(knownScripts(), script))) throw new Error("Token channels are not watched for this token");
     return db.begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(hashtextextended(${`watchtower:${user.id}`}, 0))`;
       const [existing] = await tx<Row[]>`select * from keyway_v2_watchtower_channels where user_id = ${user.id} and channel_id = ${request.channelId}`;
@@ -410,7 +416,7 @@ export function revocationSignatureValid(revocation: Revocation, peerKey: ccc.He
  */
 export async function buildPenaltyTransaction(options: {
   client: ccc.Client;
-  commitment: { outPoint: ccc.OutPointLike; capacity: bigint };
+  commitment: { outPoint: ccc.OutPointLike; capacity: bigint; type?: ccc.Script; outputData?: ccc.Hex };
   revocation: Revocation;
   peerKey: ccc.HexLike;
   feeSigner: ccc.Signer;
@@ -420,7 +426,15 @@ export async function buildPenaltyTransaction(options: {
   // Fiber's revocation output is exactly the commitment cell (both are the channel minus the commitment fee). A
   // larger one would make the watchtower pay the difference; a smaller one would hand part of the channel to it.
   if (output.capacity !== options.commitment.capacity) throw new Error("The revocation output does not match the commitment cell");
-  if (output.type) throw new Error("Token channels are not watched yet");
+  // A token channel: the revocation output carries the channel's token, all of it. The token contract accepts a
+  // transaction that puts out fewer tokens than it takes in (the rest is destroyed), so the amount is compared here.
+  const type = options.commitment.type;
+  if ((output.type ? 1 : 0) !== (type ? 1 : 0) || (output.type && type && !output.type.eq(type))) throw new Error("The revocation output does not match the commitment cell's asset");
+  if (output.type) {
+    const held = tokenAmountOf(options.commitment.outputData ?? "0x");
+    if (held === undefined || tokenAmountOf(options.revocation.outputData) !== held) throw new Error("The revocation output does not hold the commitment cell's tokens");
+    if (!(await isMovableToken(options.client, output.type))) throw new Error("Token channels are not watched for this token");
+  }
   const feeLock = (await options.feeSigner.getRecommendedAddressObj()).script;
   const tx = ccc.Transaction.from({
     cellDeps: options.cellDeps ?? await commitmentLockCellDeps(options.client, NETWORK),
@@ -429,6 +443,7 @@ export async function buildPenaltyTransaction(options: {
     outputsData: [options.revocation.outputData, "0x"],
     witnesses: [revocationWitness(options.revocation, options.peerKey)],
   });
+  if (output.type && !options.cellDeps) await addTokenCellDeps(options.client, tx, [{ cellOutput: { type: output.type } }]);
   await tx.addCellDepsOfKnownScripts(options.client, ccc.KnownScript.Secp256k1Blake160);
   // Enough of the watchtower's own capacity for a change cell (61 CKB) and the fee, as Fiber's min_total_capacity.
   await tx.completeInputsByCapacity(options.feeSigner, CHANGE_RESERVE);
@@ -610,7 +625,8 @@ export type Assessment = { scan: ScanState; backlog?: boolean } & (
   | { state: "revoked"; closingTx: ccc.Hex; fundingOutPoint: string; commitment: Commitment }
 );
 
-export type Commitment = { outPoint: ccc.OutPoint; capacity: bigint; lock: ccc.Script };
+/** The revoked commitment cell. `type` and `outputData` are set for a token channel's. */
+export type Commitment = { outPoint: ccc.OutPoint; capacity: bigint; lock: ccc.Script; type?: ccc.Script; outputData?: ccc.Hex };
 
 const parseRecentScan = (value: string | null | undefined): RecentScan | undefined => {
   try {
@@ -686,7 +702,10 @@ export async function assessChannel(
   return {
     ...base,
     state: "revoked",
-    commitment: { outPoint: ccc.OutPoint.from({ txHash: spent.txHash, index: 0 }), capacity: output.capacity, lock: output.lock },
+    commitment: {
+      outPoint: ccc.OutPoint.from({ txHash: spent.txHash, index: 0 }), capacity: output.capacity, lock: output.lock,
+      ...(output.type ? { type: output.type, outputData: closing.tx.outputsData[0] ?? "0x" } : {}),
+    },
   };
 }
 

@@ -43,7 +43,7 @@ import { watchChannels } from "./watchtower-pass";
 import { createRemoteWatchtower, remoteWatchUpdate, updatesForStoredChannel } from "./watchtower-remote";
 import { createNodeLifecycle } from "./node-lifecycle";
 import { createChannelOpenings, refuseFundingBeyondRequest, type ChannelOpening } from "./funding-limit";
-import { createFeeReserve, FEE_RESERVE, hasFeeReserve } from "./fee-reserve";
+import { createFeeReserve, FEE_RESERVE, hasFeeReserve, tokenFeeReserve } from "./fee-reserve";
 import type { RequestEmailCode } from "./email-code";
 
 export type KeyWayFundingParams = Omit<
@@ -180,7 +180,7 @@ export function createKeyWay(options: CreateKeyWayOptions) {
     const approved = await options.approveFiberChannelOpen({
       ...preview,
       ...(opening?.peer ? { peer: opening.peer } : {}),
-      ...(opening?.withReserve ? { feeReserveCkb: ccc.fixedPointToString(FEE_RESERVE) } : {}),
+      ...(opening?.withReserve ? { feeReserveCkb: ccc.fixedPointToString(opening.reserve ?? FEE_RESERVE) } : {}),
     });
     if (approved) opening?.progress?.("signing");
     return approved;
@@ -329,7 +329,8 @@ export function createKeyWay(options: CreateKeyWayOptions) {
     try {
       const destination = (await fundingSigner.getRecommendedAddressObj()).script;
       // The decision that can move the reserve: every verdict it rests on is asked about again now.
-      const keep = await reserve.needed({ fresh: true }) ? FEE_RESERVE : 0n;
+      // While a token channel is open or being opened the reserve is the larger one a token claim needs.
+      const keep = await reserve.amount({ fresh: true });
       // While the reserve stays, it stays at a size that can be returned to this account's address later.
       const swept = await sweepSettlement(nodeKeyClient, ccc.hexFrom(key), destination, keep, { returnableReserve: true, live });
       if (swept) nodeKeySends.record(swept as ccc.Hex);
@@ -352,6 +353,8 @@ export function createKeyWay(options: CreateKeyWayOptions) {
     listClosures: () => closures.list(),
     isBuried: (txHash) => isBuried(nodeKeyClient, txHash),
     opening: () => openings.current() !== undefined,
+    // A token channel being opened isn't listed yet, and its reserve must not be swept away meanwhile.
+    openingReserve: () => { const token = openings.current()?.token; return token ? tokenFeeReserve(token) : FEE_RESERVE; },
     // A verdict the chain no longer bears out is taken out of storage, and its channel is watched again.
     revoke: (closure) => revokeVerdict({ closure, closures, watchtower }),
   });
@@ -555,9 +558,12 @@ export function createKeyWay(options: CreateKeyWayOptions) {
     if (!node.isRunning) throw new Error("Start the Fiber node before opening a channel");
     opening.peer = params.pubkey;
     opening.progress = progress;
+    opening.token = params.funding_udt_type_script;
     // Asked in turn with the node key's sweeps, of the client that sends them: a reserve a sweep has just sent
     // back is gone, even while that sweep is unconfirmed. From here to the end of this open the reserve stays put.
-    opening.withReserve = await nodeKeySends.exclusive(() => feeReserve.needed());
+    // A token channel's claim needs more CKB on the node's key than a CKB channel's (fee-reserve.ts).
+    opening.reserve = await nodeKeySends.exclusive(async () => params.funding_udt_type_script ? feeReserve.tokenShortfall(params.funding_udt_type_script) : await feeReserve.needed() ? FEE_RESERVE : 0n);
+    opening.withReserve = opening.reserve > 0n;
     const funding = await resolveExternalFunding(undefined);
     opening.request = { fundingAmount: BigInt(params.funding_amount), udtTypeScript: params.funding_udt_type_script, shutdownScript: funding.shutdownScript };
     const result = await openFundingFlow({
@@ -572,7 +578,7 @@ export function createKeyWay(options: CreateKeyWayOptions) {
       signFundingTx: funding.signFundingTx,
     }, (channelId) => node.abandonChannel({ channel_id: channelId }));
     await markChannelOpened(options.authToken, api);
-    const feeReserveTxHash = opening.withReserve ? await feeReserve.send(result.fundingTxHash) : undefined;
+    const feeReserveTxHash = opening.withReserve ? await feeReserve.send(result.fundingTxHash, opening.reserve) : undefined;
     return { ...result, ...(feeReserveTxHash ? { feeReserveTxHash } : {}) };
   }
 

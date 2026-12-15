@@ -12,6 +12,23 @@ const RUSD_CONTRACT_TYPE_ID_ARGS = "0x97d30b723c0b2c66e9cb8d4d0df4ab5d7222cbb00d
 export const FEE_RESERVE = 62n * 100_000_000n;
 /** The smallest plain CKB cell (61 CKB of occupied capacity). */
 export const MIN_PLAIN_CELL = 61n * 100_000_000n;
+/**
+ * A claim on a force-closed token channel pays its tokens into a token cell on the node's key (a secp256k1 lock):
+ * what that cell occupies, 142 CKB for a token whose type args are 32 bytes (RUSD) and 146 CKB for the 36-byte
+ * form. Fiber's watchtower (hosted nodes) takes that cell's capacity from the key's plain CKB, beside a 61 CKB
+ * change cell and the fee (`watchtower/actor.rs` `build_settlement_tx`, the token branch); the in-page watchtower
+ * needs it from there for a payment in flight (watchtower-settle.ts).
+ */
+export function tokenClaimCell(type: { args: ccc.HexLike }): bigint {
+  return ccc.fixedPointFrom(8 + (32 + 1 + 20) + (32 + 1 + ccc.bytesFrom(type.args).length) + 16);
+}
+/** The fee reserve while a channel in this token is open: FEE_RESERVE and the token cell a claim pays into. */
+export function tokenFeeReserve(type: { args: ccc.HexLike }): bigint {
+  return FEE_RESERVE + tokenClaimCell(type);
+}
+/** `tokenClaimCell` and `tokenFeeReserve` for a token whose type args are 32 bytes, such as RUSD. */
+export const TOKEN_CLAIM_CELL = 142n * 100_000_000n;
+export const TOKEN_FEE_RESERVE = FEE_RESERVE + TOKEN_CLAIM_CELL;
 
 type ChannelState = { channel_id?: unknown; channel_outpoint?: unknown; shutdown_transaction_hash?: unknown; state: { state_name: string; state_flags?: unknown } };
 /**
@@ -70,14 +87,34 @@ export function waitingOnChain(channel: ChannelState): boolean {
  * and so does a force-closed channel without a verdict, whose claim the reserve pays for.
  */
 export function needsFeeReserve(channels: ChannelState[], finishedOnChain: readonly FinishedOnChain[] = []): boolean {
-  const settledOnChain = (channel: ChannelState) => {
-    const id = channelKey(channel.channel_id);
-    const outPoint = outPointKey(channel.channel_outpoint);
-    const closing = closedBy(channel);
-    return id !== undefined && outPoint !== undefined && closing !== undefined
-      && finishedOnChain.some((item) => Boolean(item.finished) && item.channelId === id && item.fundingOutPoint === outPoint && item.closingTx === closing);
-  };
-  return channels.some((channel) => !channelFinished(channel) && !settledOnChain(channel));
+  return channels.some((channel) => stillNeedsReserve(channel, finishedOnChain));
+}
+
+/** A channel that isn't finished, by the node's word or by the watchtower's verdict for this very close. */
+function stillNeedsReserve(channel: ChannelState, finishedOnChain: readonly FinishedOnChain[]): boolean {
+  if (channelFinished(channel)) return false;
+  const id = channelKey(channel.channel_id);
+  const outPoint = outPointKey(channel.channel_outpoint);
+  const closing = closedBy(channel);
+  return !(id !== undefined && outPoint !== undefined && closing !== undefined
+    && finishedOnChain.some((item) => Boolean(item.finished) && item.channelId === id && item.fundingOutPoint === outPoint && item.closingTx === closing));
+}
+
+/**
+ * The reserve a sweep leaves on the key while one is needed: the plain one, or, while any channel that isn't
+ * finished is a token channel, the largest of those channels' token reserves. Finished is judged as
+ * `needsFeeReserve` judges it, so a force-closed token channel the watchtower found settled no longer counts.
+ */
+export function feeReserveFor(channels: Array<ChannelState & { funding_udt_type_script?: unknown }>, finishedOnChain: readonly FinishedOnChain[] = []): bigint {
+  let reserve = FEE_RESERVE;
+  for (const channel of channels) {
+    const type = channel.funding_udt_type_script as { args?: unknown } | null | undefined;
+    if (!type || !stillNeedsReserve(channel, finishedOnChain)) continue;
+    // A script that can't be read is counted at the longest args a movable token has.
+    const args = typeof type.args === "string" && /^0x([0-9a-f]{2})*$/i.test(type.args) ? type.args : `0x${"00".repeat(36)}`;
+    reserve = ccc.numMax(reserve, tokenFeeReserve({ args }));
+  }
+  return reserve;
 }
 
 /**
@@ -264,6 +301,24 @@ export async function sweepSettlement(client: ccc.Client, settlementKey: ccc.Hex
 }
 
 const TYPE_ID_CODE_HASH = "0x00000000000000000000000000000000000000000000000000545950455f4944";
+
+/**
+ * Whether KeyWay can build transactions that move this token: CCC's xUDT deployment or RUSD's own, with plain args
+ * (see `hasPlainTokenArgs`). These are the tokens `addTokenCellDeps` knows the contract cell of.
+ */
+export async function isMovableToken(client: ccc.Client, type: ccc.ScriptLike): Promise<boolean> {
+  const script = ccc.Script.from(type);
+  if (!hasPlainTokenArgs(script)) return false;
+  if (isXudtCompatible(script)) return true;
+  const xudt = await client.getKnownScript(ccc.KnownScript.XUdt);
+  return script.codeHash === xudt.codeHash && script.hashType === xudt.hashType;
+}
+
+/** A token cell's amount: the first 16 bytes of its data, little-endian. Undefined when the data is shorter. */
+export function tokenAmountOf(data: ccc.HexLike): bigint | undefined {
+  const bytes = ccc.bytesFrom(data);
+  return bytes.length < 16 ? undefined : ccc.numFromBytes(bytes.slice(0, 16));
+}
 
 /** Cell deps for moving xUDT cells: CCC's xUDT deployment, and the RUSD contract for xUDT-compatible ones. */
 export async function addTokenCellDeps(client: ccc.Client, tx: ccc.Transaction, cells: Array<{ cellOutput: { type?: ccc.Script } }>): Promise<void> {

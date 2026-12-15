@@ -1,5 +1,5 @@
 import type { KeyWayChannel } from "./create-keyway";
-import { channelFinished, channelKey, closedBy, needsFeeReserve, outPointKey, waitingOnChain } from "./settlement-sweep";
+import { FEE_RESERVE, channelFinished, channelKey, closedBy, feeReserveFor, needsFeeReserve, outPointKey, waitingOnChain } from "./settlement-sweep";
 import { FINISHED, type ForceCloseOnChain, type SettleResult } from "./watchtower-settle";
 import type { WatchedChannel } from "./watchtower-store";
 
@@ -395,6 +395,8 @@ export function createReserveGate(deps: {
   isBuried(txHash: string): Promise<boolean>;
   /** Whether a channel open is in progress. */
   opening(): boolean;
+  /** The reserve the open in progress needs, when it is more than the plain one (a token channel's). */
+  openingReserve?(): bigint;
   /** Takes back, in storage, a verdict whose transaction the chain no longer has buried. */
   revoke?(closure: ChannelClosure): Promise<void>;
   now?(): number;
@@ -423,6 +425,16 @@ export function createReserveGate(deps: {
     stood.set(key, (deps.now ?? Date.now)());
     return true;
   }
+  type Listed = Awaited<ReturnType<typeof deps.listChannels>>;
+  /** The verdicts that stand, of those a release would rest on: channels the node reports closed by the same transaction. */
+  async function standingVerdicts(channels: Listed, closures: ChannelClosure[], fresh?: boolean): Promise<ChannelClosure[]> {
+    const standing: ChannelClosure[] = [];
+    for (const closure of closures) {
+      const relied = channels.some((channel) => !channelFinished(channel) && closureOf([closure], channel) && closedBy(channel) === closure.closingTx);
+      if (relied && await holds(closure, fresh)) standing.push(closure);
+    }
+    return standing;
+  }
   async function needed(options: { fresh?: boolean } = {}): Promise<boolean> {
     if (deps.opening()) return true;
     const channels = await deps.listChannels();
@@ -436,13 +448,24 @@ export function createReserveGate(deps: {
     }
     // Still needed even if every verdict stands: no need to ask the chain.
     if (needsFeeReserve(channels, closures)) return true;
-    const standing: ChannelClosure[] = [];
-    for (const closure of closures) {
-      // Only the verdicts the release would rest on: those of channels the node reports closed by the same transaction.
-      const relied = channels.some((channel) => !channelFinished(channel) && closureOf([closure], channel) && closedBy(channel) === closure.closingTx);
-      if (relied && await holds(closure, options.fresh)) standing.push(closure);
+    return needsFeeReserve(channels, await standingVerdicts(channels, closures, options.fresh));
+  }
+  /**
+   * How much a sweep leaves on the key: nothing when no reserve is needed, else the plain reserve, or the larger
+   * one of a token channel that is open, being opened, or force-closed and not yet found settled on-chain.
+   */
+  async function amount(options: { fresh?: boolean } = {}): Promise<bigint> {
+    if (!await needed(options)) return 0n;
+    const opening = deps.opening() ? deps.openingReserve?.() ?? FEE_RESERVE : 0n;
+    const channels = await deps.listChannels();
+    let standing: ChannelClosure[] = [];
+    try {
+      standing = await standingVerdicts(channels, await deps.listClosures(), options.fresh);
+    } catch {
+      // What the watchtower has seen can't be read: every listed channel counts, so the larger reserve stays.
     }
-    return needsFeeReserve(channels, standing);
+    const listed = feeReserveFor(channels, standing);
+    return opening > listed ? opening : listed;
   }
   /**
    * Whether a channel is finished for good: a verdict that still stands, and the node reporting the channel closed
@@ -453,7 +476,7 @@ export function createReserveGate(deps: {
     return closure?.finished !== undefined && closedBy(channel) === closure.closingTx && await holds(closure);
   }
   return {
-    needed, holds, settledForGood,
+    needed, amount, holds, settledForGood,
     /** Forgets every answer had so far: the chain may have changed while the node was stopped. */
     reset: () => stood.clear(),
   };

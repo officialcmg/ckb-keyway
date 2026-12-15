@@ -108,7 +108,9 @@ export async function watchChannels(deps: {
       // not by every pass that finds the same (the next thing a pass has to say about the channel is said again).
       if (failure?.noFeeCell) {
         const address = failure.noFeeCell.address;
-        say(channel.channelId, "no fee cell", () => console.warn(`[keyway] watchtower: channel ${channel.channelId} has funds to claim on-chain, but the claim can't be sent: the node's key (${address}) holds no CKB cell to pay its fee with. The claim is tried again every minute and goes through once the node's key holds a fee cell; opening a channel sends one (the 62 CKB fee reserve).`));
+        const tokenCellCkb = failure.noFeeCell.tokenCellCkb;
+        if (tokenCellCkb) say(channel.channelId, "too little CKB for a token claim", () => console.warn(`[keyway] watchtower: channel ${channel.channelId} has tokens to claim on-chain, but the claim can't be sent: the node's key (${address}) holds too little CKB for the ${tokenCellCkb} CKB token cell the claim pays into. The claim is tried again every minute and goes through once the key holds enough; opening a token channel tops the key up (the 204 CKB token fee reserve).`));
+        else say(channel.channelId, "no fee cell", () => console.warn(`[keyway] watchtower: channel ${channel.channelId} has funds to claim on-chain, but the claim can't be sent: the node's key (${address}) holds no CKB cell to pay its fee with. The claim is tried again every minute and goes through once the node's key holds a fee cell; opening a channel sends one (the 62 CKB fee reserve).`));
       } else {
         // Said by every pass that fails, with its cause; and remembered, so a fee cell missing again is said again.
         statuses.set(channel.channelId, "could not be settled yet");
