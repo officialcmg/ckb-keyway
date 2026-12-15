@@ -417,3 +417,6 @@ try {
   await page.evaluate(() => window.probe?.fiber.status === "running" ? window.probe.fiber.stop?.() : undefined).catch(() => undefined);
   await context.close();
 }
+// The chain client's connections can keep the process alive after the browser has closed (the claims stage of
+// 2026-12-15 had to be ended by hand): leave explicitly, as token-chain.mjs does.
+process.exit(process.exitCode ?? 0);
