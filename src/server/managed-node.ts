@@ -157,10 +157,28 @@ export async function managedNodeRequest(
     if (!sameScript(params.funding_lock_script, own)) throw new Error("Channels can only be funded from your own KeyWay address");
     params.funding_lock_script = own;
     // One at a time per user, so parallel opens can't all pass the room check.
+    const queued = performance.now();
     return serializePeerWork(userId, async () => {
-      await assertChannelRoom(node);
-      await connectManagedPeer(userId, node, params.pubkey);
-      return node.openChannelWithExternalFunding(params);
+      const started = performance.now();
+      const timing: Record<string, number> = { queueMs: Math.round(started - queued) };
+      async function measure<T>(stage: string, run: () => Promise<T>): Promise<T> {
+        const start = performance.now();
+        try {
+          return await run();
+        } finally {
+          timing[stage] = Math.round(performance.now() - start);
+        }
+      }
+      let ok = false;
+      try {
+        await measure("roomMs", () => assertChannelRoom(node));
+        await measure("peerMs", () => connectManagedPeer(userId, node, params.pubkey));
+        const result = await measure("fundingMs", () => node.openChannelWithExternalFunding(params));
+        ok = true;
+        return result;
+      } finally {
+        console.info("Managed channel open", { ...timing, ok });
+      }
     });
   }
   if (body.operation === "submit-channel-funding") {
@@ -241,17 +259,21 @@ function managedNodeClient(userId: string): ManagedNodeClient {
     ? new URL(`/users/${createHash("sha256").update(userId).digest("hex")}`, managedHostUrl()).toString()
     : undefined);
   if (!url) throw new Error("Managed Fiber is not enabled for this account");
-  const client = new FiberRpcClient({
+  const connection = {
     url,
-    timeout: 15_000,
     biscuitToken: assignedUrl
       ? process.env.KEYWAY_MANAGED_FIBER_RPC_TOKEN
       : process.env.KEYWAY_MANAGED_FIBER_HOST_TOKEN,
-  });
+  };
+  const client = new FiberRpcClient({ ...connection, timeout: 15_000 });
   // Every method goes through `call`, so this is where the host's refusal of a new user is recognised.
   const call = client.call.bind(client);
   client.call = (async (...args: Parameters<typeof call>) => {
     try {
+      // Funding waits for the peer to contribute inputs. Never change the shared client's timeout.
+      if (args[0] === "open_channel_with_external_funding") {
+        return await new FiberRpcClient({ ...connection, timeout: 60_000 }).call(...args);
+      }
       return await call(...args);
     } catch (error) {
       throw hostedNodeFailure(error);
