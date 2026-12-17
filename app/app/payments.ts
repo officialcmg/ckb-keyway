@@ -9,6 +9,8 @@ type StoredAmount = { hash: string; amount: string; symbol: string; decimals: nu
 
 const STORAGE_KEY = "keyway-demo:paid-amounts";
 const MAX_STORED = 100;
+// More decimals than any token the demo names; a stored value outside the range can't be formatted.
+const MAX_DECIMALS = 38;
 
 // Fiber's release builds report a sent payment's fee but not its amount (`routers` exists only in debug
 // builds), so the demo keeps each amount in this browser when it pays.
@@ -16,7 +18,7 @@ function readStored(store: AmountStore): StoredAmount[] {
   try {
     const value: unknown = JSON.parse(store.getItem(STORAGE_KEY) ?? "[]");
     if (!Array.isArray(value)) return [];
-    return value.filter((item): item is StoredAmount => typeof item?.hash === "string" && /^\d+$/.test(item.amount) && typeof item.symbol === "string" && Number.isInteger(item.decimals));
+    return value.filter((item): item is StoredAmount => typeof item?.hash === "string" && /^\d+$/.test(item.amount) && typeof item.symbol === "string" && Number.isInteger(item.decimals) && item.decimals >= 0 && item.decimals <= MAX_DECIMALS);
   } catch {
     return [];
   }

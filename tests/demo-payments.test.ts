@@ -23,5 +23,11 @@ test("a payment from another browser is listed without an amount, and a failed o
 test("unreadable or blocked storage never hides a payment or throws", () => {
   assert.equal(paidActivity(memoryStore("{broken"), [sent]).length, 1);
   assert.equal(paidActivity(memoryStore('[null,{"hash":"0xaa","amount":"x"}]'), [sent]).length, 1);
+  // A decimal count that can't be formatted falls back to the row without an amount.
+  for (const decimals of [-1, 78]) {
+    const [row] = paidActivity(memoryStore(JSON.stringify([{ hash: "0xaa", amount: "1", symbol: "CKB", decimals }])), [sent]);
+    assert.equal(row.amount, undefined);
+    assert.equal(row.unit, undefined);
+  }
   assert.doesNotThrow(() => rememberPaidAmount({ getItem: () => null, setItem: () => { throw new Error("full"); } }, "0xaa", { amount: 1n, unit: CKB }));
 });
