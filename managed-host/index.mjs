@@ -1,3 +1,4 @@
+import { inventory, restartGate } from "./restart.mjs";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -18,7 +19,7 @@ const CHANNELS_MARKER = "keyway-channels";
 // Written once a node's channels have been checked under the marker scheme. A node without it (one from before
 // markers existed) starts after a restart like a marked one, so its channels are found and marked.
 const CHECKED_MARKER = "keyway-channels-checked";
-// Written before a node's process spawns and removed only once it has made room for another node with nothing of
+// Written before a node's process spawns and removed only once it has stopped with nothing of
 // its own to watch (see makeRoom), or its start failed before Fiber created its store. A peer can open a channel
 // to a running node without any request through the host, so a node that was running when the host lost it (a
 // crash, a failed start after a snapshot) may hold channels nobody has listed, and starts after a restart like an
@@ -97,7 +98,40 @@ const priorityNoRoomAt = new Map();
 // Set from launch until the nodes to start after a restart are known, so /readyz isn't ready before then.
 let booting = false;
 let shuttingDown = false;
+const HIBERNATE_AFTER_MS = 15 * 60_000;
+let idleTimer;
+let sweeping = false;
 let uses = 0;
+let requests = 0;
+let recoveryTimer;
+let stopping;
+const gate = restartGate(managedDataDir(".restart.json"), () => inventory({
+  nodes, rpc: nodeRpc, finished: safeToSleep,
+  protectedIds: async id => (await fundingRecord(id))?.ids ?? [],
+  idle: () => !shuttingDown && !booting && !diskLow && !sweeping && !offline.size &&
+    !starting.size && !operations.size && !requests && ![...nodes].some(([id, node]) => node.stopping || submittingNow(id)),
+}));
+
+export async function prepareRestart() {
+  return gate.prepare();
+}
+
+export async function cancelRestart() {
+  return gate.cancel();
+}
+
+async function verifyRecovery(attempt = 0) {
+  if (shuttingDown) return;
+  try {
+    const channels = await gate.verify();
+    if (channels !== undefined) console.log("[managed-host] recovery verified channels=%d", channels);
+  } catch (error) {
+    if (shuttingDown) return;
+    if (attempt === 0 || attempt % 12 === 0) console.error("[managed-host] recovery blocked", error.message);
+    recoveryTimer = setTimeout(() => void verifyRecovery(attempt + 1), 5000);
+    recoveryTimer.unref();
+  }
+}
 
 export function managedUserId(userId) {
   return createHash("sha256").update(userId).digest("hex");
@@ -110,10 +144,20 @@ export function authorizationMatches(header, token) {
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
+// An expected ID lives outside the volume. Never initialize a replacement disk automatically.
+export async function verifyVolume(expected = process.env.KEYWAY_MANAGED_VOLUME_ID) {
+  if (expected === undefined) return;
+  if (!/^[a-zA-Z0-9_-]{16,128}$/.test(expected) ||
+      (await readFile(managedDataDir(".volume-id"), "utf8")).trim() !== expected) {
+    throw new Error("Managed volume identity mismatch");
+  }
+}
+
 async function main() {
   required("FIBER_SECRET_KEY_PASSWORD");
   required("KEYWAY_MANAGED_HOST_TOKEN");
   backupKey();
+  await verifyVolume();
   const server = createServer(handleRequest);
   server.listen(Number(process.env.PORT ?? 8080), "0.0.0.0", () => {
     console.log(`[managed-host] listening on ${process.env.PORT ?? 8080}`);
@@ -122,6 +166,10 @@ async function main() {
   // So a disk running out of room shows in /readyz (and reaches the operator) before any node is refused.
   void diskHasRoom().catch(logError);
   setInterval(() => void diskHasRoom().catch(logError), DISK_CHECK_MS).unref();
+  if (process.env.KEYWAY_MANAGED_HIBERNATION !== "false") {
+    idleTimer = setInterval(() => void hibernateIdleNodes().catch(logError), 60_000);
+    idleTimer.unref();
+  }
   const stop = () => {
     server.close();
     void shutdown();
@@ -131,7 +179,13 @@ async function main() {
 }
 
 async function handleRequest(request, response) {
+  let counted = false;
   try {
+    // Minimal probe for orchestrators without custom headers. Never expose inventory or credentials.
+    if (request.method === "GET" && request.url === "/healthz") {
+      const ok = readiness().status === "ready";
+      return send(response, ok ? 200 : 503, { ready: ok });
+    }
     if (!authorizationMatches(request.headers.authorization, required("KEYWAY_MANAGED_HOST_TOKEN"))) {
       return send(response, 401, { error: "Unauthorized" });
     }
@@ -139,6 +193,22 @@ async function handleRequest(request, response) {
       const ready = readiness();
       return send(response, ready.status === "ready" ? 200 : 503, ready);
     }
+    if (request.method === "GET" && request.url === "/restart") return send(response, 200, gate.status());
+    if (request.method === "POST" && request.url === "/restart/prepare") {
+      try {
+        const state = await prepareRestart();
+        return send(response, state.phase === "prepared" ? 200 : 409, state);
+      } catch {
+        return send(response, 409, { error: "Restart blocked. Check host and channel activity." });
+      }
+    }
+    if (request.method === "POST" && request.url === "/restart/cancel") {
+      if (shuttingDown || gate.status().phase !== "prepared") return send(response, 409, gate.status());
+      return send(response, 200, await cancelRestart());
+    }
+    if (gate.blocked() || shuttingDown) return send(response, 503, { error: "Managed host maintenance" });
+    requests++;
+    counted = true;
     if (request.method === "GET" && request.url === "/inventory") {
       return send(response, 200, { users: await existingUsers(), running: runningUsers() });
     }
@@ -195,6 +265,8 @@ async function handleRequest(request, response) {
   } catch (error) {
     logError(error);
     send(response, failureStatus(error), { error: error instanceof Error ? error.message : "Managed node failed" });
+  } finally {
+    if (counted) requests--;
   }
 }
 
@@ -213,7 +285,7 @@ export function failureStatus(error) {
  * Counts only, as the API may show this to anyone.
  */
 export function readiness() {
-  return { status: offline.size === 0 && !booting && !diskLow ? "ready" : "degraded", nodes: nodes.size, maxNodes: maxNodes(), offline: offline.size, diskLow };
+  return { status: !shuttingDown && !gate.blocked() && offline.size === 0 && !booting && !diskLow ? "ready" : "degraded", nodes: nodes.size, maxNodes: maxNodes(), offline: offline.size, diskLow };
 }
 
 /**
@@ -221,6 +293,7 @@ export function readiness() {
  * channel may create one, and only a channel setup step holds it (see PROVISIONING and CHANNEL_SETUP).
  */
 export function proxyUserRequest(userId, body, signal) {
+  if (shuttingDown || gate.blocked()) return Promise.reject(new Error("Managed host maintenance"));
   const method = rpcMethod(body);
   return withUserOperation(userId, async () => {
     // A request the API gave up on while it waited in the queue starts nothing.
@@ -377,7 +450,7 @@ async function channelsChecked(userId) {
 
 /**
  * A marked node, one never checked under the marker scheme (it may hold channels from before it), or one whose
- * process ran and wasn't stopped by makeRoom (see RUNNING_MARKER). A user without a node has none, and a node is
+ * process ran and wasn't stopped by makeRoom or hibernation (see RUNNING_MARKER). A user without a node has none, and a node is
  * recorded as checked when it is created (see startNode).
  */
 async function mayHoldChannels(userId) {
@@ -717,6 +790,75 @@ function recordCovers(record, channel) {
   return Boolean(record) && Number.isFinite(created) && created >= record.since;
 }
 
+// Idle shutdown is stricter than capacity eviction. Even an unsigned negotiation keeps its
+// process. Fiber 0.10.1 only lists some incoming offers and outbound opens in only_pending.
+// That list can also include terminal failures. Unknown closure flags keep the node awake.
+const finishedFlags = new Set(["COOPERATIVE", "ABANDONED", "FUNDING_ABORTED", "UNCOOPERATIVE_LOCAL", "UNCOOPERATIVE_REMOTE"]);
+function safeToSleep(channel) {
+  const flags = channel?.state?.state_flags;
+  return channelFinished(channel) && typeof flags === "string" && finishedFlags.has(flags) &&
+    (!("pending_tlcs" in channel) || (Array.isArray(channel.pending_tlcs) && channel.pending_tlcs.length === 0));
+}
+
+async function idleSnapshot(node, record) {
+  const pending = (await nodeRpc(node, "list_channels", [{ only_pending: true }]))?.channels;
+  if (!Array.isArray(pending) || !pending.every(safeToSleep)) return;
+  // Read the full store last so a pending channel that just became ready is visible.
+  const channels = await nodeChannels(node);
+  if (!Array.isArray(channels) || !channels.every(safeToSleep)) return;
+  // A signed submission whose fate has disappeared from the store is ambiguous.
+  const known = new Set(channels.map(channel => channel.channel_id?.toLowerCase()));
+  for (const id of record.ids) if (!known.has(id)) return;
+  return JSON.stringify([channelsSnapshot(channels), channelsSnapshot(pending)]);
+}
+
+/** Scan serially without blocking the request queue on slow RPCs. No request, including a
+ * read, may have run since the scan began. Queue the stop and marker cleanup together so
+ * a returning user waits for both before reopening the same database. */
+export async function hibernateIdleNodes() {
+  if (gate.blocked() || sweeping || shuttingDown || booting) return 0;
+  sweeping = true;
+  let stopped = 0;
+  let errors = 0;
+  try {
+    for (const [id, node] of [...nodes]) {
+      const useAtStart = node.lastUsed;
+      const unchanged = () => !shuttingDown && !booting && !node.stopping && nodes.get(id) === node &&
+        !starting.has(id) && !offline.has(id) && node.lastUsed === useAtStart &&
+        !submittingNow(id) && Date.now() >= node.heldUntil;
+      const idle = () => unchanged() && !operations.has(id) &&
+        Date.now() - Math.max(node.startedAt, idleSince.get(id) ?? 0) >= HIBERNATE_AFTER_MS;
+      if (!idle()) continue;
+      try {
+        const record = await fundingRecord(id);
+        if (!record || !idle()) continue;
+        const before = await idleSnapshot(node, record);
+        if (!before || !idle()) continue;
+        const after = await idleSnapshot(node, record);
+        if (after !== before || !idle()) continue;
+        await withUserOperation(id, async () => {
+          if (!unchanged()) return;
+          await stopNode(id);
+          await clearStoppedMarkers(id);
+          stopped++;
+        });
+      } catch {
+        // A failed read must never be interpreted as an empty store.
+        errors++;
+      }
+    }
+    if (stopped || errors) console.log(`[managed-host] hibernated=${stopped} errors=${errors}`);
+    return stopped;
+  } finally {
+    sweeping = false;
+  }
+}
+
+async function clearStoppedMarkers(id) {
+  await markChannels(id, false);
+  await rm(join(managedDataDir(id), RUNNING_MARKER), { force: true });
+}
+
 /**
  * When the host is full, a new node takes the place of the least recently used one that holds no channels, so
  * accounts that never funded a channel can't hold the host's capacity. A node with channels is never stopped
@@ -752,8 +894,7 @@ async function makeRoom(userId, priority = false) {
     // it has stopped.
     // A node that won't stop leaves no room; that is no failure of the node being admitted.
     try { await stopNode(id); } catch (error) { logError(error); continue; }
-    await markChannels(id, false);
-    await rm(join(managedDataDir(id), RUNNING_MARKER), { force: true });
+    await clearStoppedMarkers(id);
     return;
   }
   if (!priority) noRoomAt = Date.now();
@@ -801,7 +942,11 @@ export async function startKnownNodes(users) {
 export async function bootKnownNodes(attempt = 0) {
   booting = true;
   try {
+    // Even a damaged checkpoint must not keep Fiber offline and unable to watch funds.
+    const failure = await gate.load().then(() => null, error => error);
     await startKnownNodes(await existingUsers());
+    if (failure) { console.error("[managed-host] checkpoint unreadable, recovery blocked"); return; }
+    await verifyRecovery();
   } catch (error) {
     logError(error);
     if (shuttingDown) return;
@@ -870,8 +1015,18 @@ export function runningUsers() {
   return [...nodes.keys()];
 }
 
-export async function shutdown() {
+export function shutdown() {
+  return stopping ??= drainAndStop();
+}
+
+async function drainAndStop() {
   shuttingDown = true;
+  clearInterval(idleTimer);
+  clearTimeout(recoveryTimer);
+  // Even an unplanned SIGTERM gives admitted HTTP work time to finish. Bound this
+  // separately from the marker pass and Fiber's own process shutdown.
+  for (let i = 0; requests && i < 250; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  if (requests) console.error("[managed-host] drain deadline exceeded requests=%d", requests);
   clearTimeout(bootTimer);
   for (const entry of offline.values()) clearTimeout(entry.timer);
   // Each running node is marked by its channels first, so one with a channel a peer opened, never listed, still
