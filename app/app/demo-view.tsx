@@ -26,7 +26,8 @@ export type DemoChannel = {
   unit: Unit;
 };
 
-export type DemoActivity = { id: string; kind: "received" | "paid" | "opened"; amount: bigint; unit: Unit; at: number };
+/** `amount` and `unit` are missing for a payment made in another browser: the node doesn't report them. */
+export type DemoActivity = { id: string; kind: "received" | "paid" | "opened"; amount?: bigint; unit?: Unit; at: number };
 
 export type DemoModel = {
   nodeMode: NodeMode;
@@ -665,7 +666,7 @@ function ActivityCard({ activity }: { activity: DemoActivity[] }) {
         <div key={item.id} className="demo-activity__row">
           <span className={`demo-activity__dot is-${item.kind}`} />
           <span className="demo-activity__what">{label[item.kind]}</span>
-          <span className="demo-activity__amount">{item.kind === "received" ? "+" : item.kind === "paid" ? "−" : ""}{formatUnits(item.amount, item.unit)}{item.unit.symbol === CKB.symbol ? "" : ` ${item.unit.symbol}`}</span>
+          <span className="demo-activity__amount">{item.amount === undefined || !item.unit ? "—" : <>{item.kind === "received" ? "+" : item.kind === "paid" ? "−" : ""}{formatUnits(item.amount, item.unit)}{item.unit.symbol === CKB.symbol ? "" : ` ${item.unit.symbol}`}</>}</span>
           <span className="demo-activity__when">{clockTime(item.at, false)}</span>
         </div>
       ))}
