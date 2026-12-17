@@ -41,15 +41,26 @@ const server = createServer((request, response) => {
   let body = "";
   request.on("data", (chunk) => { body += chunk; });
   request.on("end", () => {
-    const { id, method } = JSON.parse(body);
+    const { id, method, params } = JSON.parse(body);
     if (method === "submit_signed_funding_tx" && existsSync(join(dir, "drop-funding"))) return request.socket.destroy();
     if (method === "submit_signed_funding_tx") writeFileSync(join(dir, "funding-received"), "");
     if (method === "abandon_channel") appendFileSync(join(dir, "abandoned"), "x");
     let result = null;
+    if (method === "list_peers") result = { peers: existsSync(join(dir, "disconnected")) ? [] : [{pubkey:"03" + "22".repeat(32)}] };
     if (method === "node_info") result = { pubkey: "02" + "11".repeat(32), version: "fake", default_funding_lock_script: { code_hash: "0x" + "22".repeat(32), hash_type: "type", args: "0x" } };
     if (method === "list_channels") {
       try { result = { channels: JSON.parse(readFileSync(join(dir, "channels.json"), "utf8")) }; } catch { result = { channels: [] }; }
-      if (existsSync(join(dir, "advance-channels.json"))) {
+      if (params?.[0]?.only_pending) {
+        if (existsSync(join(dir, "pending-error"))) return request.socket.destroy();
+        if (existsSync(join(dir, "pause-pending"))) {
+          writeFileSync(join(dir, "scanning"), "");
+          const resume = () => existsSync(join(dir, "pause-pending")) ? setTimeout(resume, 10)
+            : response.end(JSON.stringify({ jsonrpc: "2.0", id, result: { channels: [] } }));
+          return resume();
+        }
+        try { result = { channels: JSON.parse(readFileSync(join(dir, "pending.json"), "utf8")) }; } catch { result = { channels: [] }; }
+      }
+      if (!params?.[0]?.only_pending && existsSync(join(dir, "advance-channels.json"))) {
         response.once("finish", () => renameSync(join(dir, "advance-channels.json"), join(dir, "channels.json")));
       }
     }
@@ -1373,4 +1384,203 @@ test("a funding retry spending other cells than the recorded attempt is never ju
   assert.deepEqual(running(), [C, F]);
   assert.equal(await marked(F), true);
   assert.ok((await readFile(join(root, "users", F, "keyway-funded-channels"), "utf8")).includes(WAITING_ID));
+});
+
+const IDLE = 15 * 60_000;
+
+test("hibernation below capacity waits for inactivity, skips restart and wakes the same store on demand", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const h = await host(t);
+  assert.equal(await h.request(A), 200);
+  const dir = join(h.root, "users", A);
+  const key = await readFile(join(dir, "ckb", "key"));
+  const sentinel = join(dir, "fiber", "store", "history");
+  await writeFile(sentinel, "preserved");
+  t.mock.timers.tick(IDLE - 1);
+  assert.equal(await h.module.hibernateIdleNodes(), 0);
+  assert.equal(await h.request(A, "list_channels"), 200);
+  t.mock.timers.tick(IDLE - 1);
+  assert.equal(await h.module.hibernateIdleNodes(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(await h.module.hibernateIdleNodes(), 1);
+  assert.deepEqual(h.running(), []);
+  assert.equal(await exists(join(dir, "keyway-running")), false);
+  await h.module.startKnownNodes([A]);
+  assert.deepEqual(h.running(), []);
+  assert.equal(await h.request(A, "list_channels"), 200);
+  assert.deepEqual(await readFile(join(dir, "ckb", "key")), key);
+  assert.equal(await readFile(sentinel, "utf8"), "preserved");
+  assert.deepEqual(await h.starts(), [A, A]);
+});
+
+test("hibernation keeps open, negotiating, shutting down, unsettled and uncertain channels awake", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const h = await host(t);
+  await h.markedNode(A);
+  await h.module.startKnownNodes([A]);
+  t.mock.timers.tick(IDLE);
+  for (const channels of [OPEN_CHANNEL, UNFUNDED_CHANNEL, SIGNED_CHANNEL, BROADCAST_CHANNEL,
+    SETTLING_FORCE_CLOSE, [{ state: { state_name: "ShuttingDown" } }], [{}],
+    [{ state: { state_name: "Closed", state_flags: "UNKNOWN" } }],
+    [{ ...CLOSED_CHANNEL[0], pending_tlcs: [{}] }]]) {
+    await h.withChannels(A, channels);
+    assert.equal(await h.module.hibernateIdleNodes(), 0);
+  }
+  assert.equal(await h.marked(A), true);
+  await h.withChannels(A, [...CLOSED_CHANNEL, ...SETTLED_FORCE_CLOSE, ...SETTLED_REMOTE_CLOSE]);
+  assert.equal(await h.module.hibernateIdleNodes(), 1);
+  assert.equal(await h.marked(A), false);
+});
+
+test("pending-only offers, RPC errors, malformed results and changes during the scan prevent hibernation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const h = await host(t);
+  await h.request(A);
+  const dir = join(h.root, "users", A);
+  t.mock.timers.tick(IDLE);
+  await writeFile(join(dir, "pending-error"), "");
+  assert.equal(await h.module.hibernateIdleNodes(), 0);
+  await rm(join(dir, "pending-error"));
+  for (const pending of [null, {}, UNFUNDED_CHANNEL]) {
+    await writeFile(join(dir, "pending.json"), JSON.stringify(pending));
+    assert.equal(await h.module.hibernateIdleNodes(), 0);
+  }
+  await writeFile(join(dir, "pending.json"), JSON.stringify(ABORTED_FUNDING));
+  await writeFile(join(dir, "advance-channels.json"), JSON.stringify(OPEN_CHANNEL));
+  assert.equal(await h.module.hibernateIdleNodes(), 0);
+  await h.withChannels(A, []);
+  assert.equal(await h.module.hibernateIdleNodes(), 1);
+});
+
+test("hibernation does not trust a missing channel after signed funding", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const h = await host(t);
+  await h.withChannels(A, WAITING_CHANNEL);
+  assert.equal(await h.submit(A), 200);
+  await h.withChannels(A, []);
+  t.mock.timers.tick(IDLE);
+  assert.equal(await h.module.hibernateIdleNodes(), 0);
+  await h.withChannels(A, [{ ...CLOSED_CHANNEL[0], channel_id: WAITING_ID }]);
+  assert.equal(await h.module.hibernateIdleNodes(), 1);
+});
+
+test("idle sweeps respect busy users, never overlap and serialize wake-up behind shutdown", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const h = await host(t);
+  await h.request(A);
+  const dir = join(h.root, "users", A);
+  await writeFile(join(dir, "slow-stop"), "");
+  t.mock.timers.tick(IDLE);
+  await h.module.withUserOperation(A, async () => {
+    t.mock.timers.tick(IDLE);
+    assert.equal(await h.module.hibernateIdleNodes(), 0);
+  });
+  assert.equal(await h.module.hibernateIdleNodes(), 0);
+  t.mock.timers.tick(IDLE);
+  const scan = h.module.hibernateIdleNodes();
+  await until(() => exists(join(dir, "stopping")));
+  assert.equal(await h.module.hibernateIdleNodes(), 0);
+  const wake = h.request(A);
+  assert.equal(await scan, 1);
+  assert.equal(await wake, 200);
+  assert.equal(await exists(join(dir, "keyway-running")), true);
+  assert.deepEqual(h.running(), [A]);
+});
+
+test("a request completed during the idle scan cancels the stop, even if channels did not change", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const h = await host(t);
+  await h.request(A);
+  const dir = join(h.root, "users", A);
+  await writeFile(join(dir, "pause-pending"), "");
+  t.mock.timers.tick(IDLE);
+  const scan = h.module.hibernateIdleNodes();
+  await until(() => exists(join(dir, "scanning")));
+  assert.equal(await h.request(A, "connect_peer"), 200);
+  await rm(join(dir, "pause-pending"));
+  assert.equal(await scan, 0);
+  assert.deepEqual(h.running(), [A]);
+});
+
+const readyForRestart = {
+  ...OPEN_CHANNEL[0], enabled: true, pubkey: "03" + "22".repeat(32), channel_id: WAITING_ID,
+  channel_outpoint: FUNDING_TX + "00000000", latest_commitment_transaction_hash: FUNDING_TX,
+  offered_tlc_balance: "0x0", received_tlc_balance: "0x0", local_balance: "0x101", remote_balance: "0x55",
+  pending_tlcs: [{ status: { Outbound: "RemoveAckConfirmed" } }],
+};
+
+test("a planned restart freezes RPCs, survives a new host process and verifies channels before serving", async context => {
+  const h = await host(context);
+  await h.markedNode(A, [readyForRestart]);
+  await h.module.bootKnownNodes();
+  assert.equal((await h.module.prepareRestart()).channels, 1);
+  assert.equal(h.module.readiness().status, "degraded");
+  assert.equal(await h.request(A), 502);
+  assert.equal((await h.module.cancelRestart()).phase, "serving");
+  assert.equal(await h.request(A), 200);
+  assert.equal((await h.module.prepareRestart()).phase, "prepared");
+  await h.module.shutdown();
+  const next = await import(`../managed-host/index.mjs?instance=${++instances}`) as typeof h.module;
+  try {
+    await next.bootKnownNodes();
+    assert.equal(next.readiness().status, "ready");
+    assert.deepEqual(next.runningUsers(), [A]);
+    assert.equal(await exists(join(h.root, "users", ".restart.json")), false);
+  } finally { await next.shutdown(); }
+});
+
+test("changed balances leave the replacement gated and the checkpoint intact", async context => {
+  const h = await host(context);
+  await h.markedNode(A, [readyForRestart]);
+  await h.module.bootKnownNodes();
+  await h.module.prepareRestart();
+  await h.module.shutdown();
+  await h.withChannels(A, [{ ...readyForRestart, local_balance: "0x102" }]);
+  const next = await import(`../managed-host/index.mjs?instance=${++instances}`) as typeof h.module;
+  try {
+    await next.bootKnownNodes();
+    assert.equal(next.readiness().status, "degraded");
+    await assert.rejects(next.cancelRestart());
+    assert.equal(await exists(join(h.root, "users", ".restart.json")), true);
+  } finally { await next.shutdown(); }
+});
+
+test("restart refuses unknown, negotiating, disconnected, settling and in-flight state", async context => {
+  const h = await host(context);
+  await h.markedNode(A, [readyForRestart]);
+  await h.module.bootKnownNodes();
+  const dir = join(h.root, "users", A);
+  for (const channels of [UNFUNDED_CHANNEL, SETTLING_FORCE_CLOSE, OPEN_CHANNEL,
+    [{ ...readyForRestart, received_tlc_balance: "0x1" }],
+    [{ ...readyForRestart, pending_tlcs: [{ status: { Inbound: "Committed" } }] }]]) {
+    await h.withChannels(A, channels);
+    await assert.rejects(h.module.prepareRestart());
+    assert.equal(h.module.readiness().status, "ready");
+  }
+  await h.withChannels(A, [readyForRestart]);
+  await writeFile(join(dir, "pending.json"), JSON.stringify(UNFUNDED_CHANNEL));
+  await assert.rejects(h.module.prepareRestart(), /opening/);
+  await writeFile(join(dir, "pending.json"), "[]");
+  await writeFile(join(dir, "disconnected"), "");
+  await assert.rejects(h.module.prepareRestart(), /disconnected/);
+  assert.equal(await exists(join(h.root, "users", ".restart.json")), false);
+});
+
+test("a pinned host rejects an empty or different volume", async context => {
+  const h = await host(context);
+  const id = "test-volume-123456789";
+  await assert.rejects(h.module.verifyVolume(id));
+  await writeFile(join(h.root, "users", ".volume-id"), id + "\n");
+  await assert.rejects(h.module.verifyVolume(id + "x"), /mismatch/);
+  await h.module.verifyVolume(id);
+});
+
+test("a corrupt checkpoint keeps funded nodes watching but blocks new requests", async context => {
+  const h = await host(context);
+  await h.markedNode(A, [readyForRestart]);
+  await writeFile(join(h.root, "users", ".restart.json"), "{");
+  await h.module.bootKnownNodes();
+  assert.deepEqual(h.running(), [A]);
+  assert.equal(h.module.readiness().status, "degraded");
+  assert.equal(await h.request(A), 502);
 });

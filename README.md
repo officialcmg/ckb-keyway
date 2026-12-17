@@ -99,6 +99,12 @@ The full model and the current limits are in [docs/SECURITY_MODEL.md](docs/SECUR
 
 ## This repository
 
+> [!IMPORTANT]
+> **Before restarting, redeploying or moving the managed Fiber host**, follow the
+> [restart runbook](docs/MANAGED-RESTART.md). A direct platform restart skips
+> the channel checks. Keep one writer on the current data volume and verify
+> recovery before resuming payments. Never roll channel state back with an old image.
+
 | Path | What it is |
 | --- | --- |
 | `src/sdk` | The React SDK, published as [`@ckb-keyway/react`](https://www.npmjs.com/package/@ckb-keyway/react) |

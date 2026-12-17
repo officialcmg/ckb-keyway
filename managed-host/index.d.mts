@@ -48,3 +48,7 @@ export function listKeyBackups(input?: { dataRoot?: string; encryptionKey?: Buff
 export function failureStatus(error: unknown): number;
 export function declineUser(userId: string): Promise<{ declined: boolean }>;
 export function clearEmptyIdentity(baseDir: string): Promise<boolean>;
+export function hibernateIdleNodes(): Promise<number>;
+export function prepareRestart(): Promise<{phase: string; channels?: number}>;
+export function cancelRestart(): Promise<{phase: string}>;
+export function verifyVolume(expected?: string): Promise<void>;
