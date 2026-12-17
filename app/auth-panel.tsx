@@ -16,6 +16,7 @@ import {
 } from "@ckb-keyway/react";
 import { DemoView, type DemoBackup, type DemoActions, type DemoPendingJoyId, type JoyIdStage, type DemoActivity, type DemoChannel, type DemoModel, type LifecycleEvent, type NodeMode } from "./app/demo-view";
 import { CKB, parseCkb, toHex, type Unit } from "./app/format";
+import { paidActivity, rememberPaidAmount } from "./app/payments";
 
 // Tokens the demo names, by type script hash. Stable++ RUSD is the token Fiber's testnet nodes accept.
 const TOKENS: Record<string, Unit> = {
@@ -118,17 +119,8 @@ function LiveWallet({ nodeMode, events, resetEvents, setMode }: {
   const loadPayments = useCallback(async () => {
     const node = fiberRef.current.node;
     if (!node) return;
-    const [{ payments: sent }, { channels }] = await Promise.all([node.listPayments({ limit: toHex(20n) }), node.listChannels({ include_closed: true })]);
-    setPayments(sent.flatMap((payment) => {
-      const routes = payment.routers ?? [];
-      if (payment.status !== "Success" || routes.length === 0) return [];
-      // The first hop carries what left the user's channel: the amount plus every routing fee.
-      const amount = routes.reduce((total, route) => total + BigInt(route.nodes[0]?.amount ?? 0), 0n);
-      const firstHop = fundingOutpoint(routes[0].nodes[0]?.channel_outpoint)?.txHash;
-      const channel = channels.find((item) => fundingOutpoint(item.channel_outpoint)?.txHash === firstHop);
-      const unit = channel ? channelUnit(channel) : CKB;
-      return [{ id: `paid-${payment.payment_hash}`, kind: "paid" as const, amount, unit, at: Number(BigInt(payment.created_at)) }];
-    }));
+    const { payments: sent } = await node.listPayments({ limit: toHex(20n) });
+    setPayments(paidActivity(window.localStorage, sent));
   }, []);
 
   useEffect(() => {
@@ -182,9 +174,10 @@ function LiveWallet({ nodeMode, events, resetEvents, setMode }: {
       if (!estimate.routable) return { amount, unit, description, error: readable(estimate.error, "No route was found for this payment.") };
       return { amount, unit, description, fee: estimate.fee };
     },
-    pay: async (invoice) => {
+    pay: async (invoice, check) => {
       try {
-        await fiberRef.current.payInvoice(invoice, PAYMENT_OPTIONS);
+        const paid = await fiberRef.current.payInvoice(invoice, PAYMENT_OPTIONS);
+        rememberPaidAmount(window.localStorage, paid.payment_hash, { amount: check.amount + BigInt(paid.fee), unit: check.unit });
       } catch (cause) {
         throw new Error(readable(cause, "The payment didn't go through. Your balance is unchanged."));
       }
